@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "fastban",
+  "version": "${version}",
+  "name": "FastBan",
+  "description": "Клиентский помощник модератора: анализ сообщений чата через Groq API по правилам профиля сервера, поиск триггеров нарушения и быстрое наказание.",
+  "license": "MIT",
+  "icon": "assets/fastban/icon.png",
+  "authors": [
+    "VixoStudio"
+  ],
+  "contact": {
+    "homepage": "https://github.com/VixoStudio/FastBan",
+    "sources": "https://github.com/VixoStudio/FastBan",
+    "issues": "https://github.com/VixoStudio/FastBan/issues"
+  },
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "ru.fastban.FastBanClient"
+    ]
+  },
+  "mixins": [
+    "fastban.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.17.3",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
