@@ -149,6 +149,6 @@ public final class ChatClickHandler {
         if (text == null) {
             return "";
         }
-        return ChatParser.stripFormatting(text).replaceAll("\\s+", "");
+        return ChatParser.removeWhitespace(ChatParser.stripFormatting(text));
     }
 }

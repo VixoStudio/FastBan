@@ -1,5 +1,7 @@
 package ru.fastban.groq;
 
+import ru.fastban.command.CommandTemplate;
+import ru.fastban.command.ReasonMode;
 import ru.fastban.config.ServerProfile;
 
 import java.util.List;
@@ -14,7 +16,8 @@ public record GroqResult(
         String rule,
         List<String> triggers,
         String reason,
-        String command
+        String command,
+        String explain
 ) {
     public GroqResult {
         nick = nick == null ? "" : nick;
@@ -24,52 +27,82 @@ public record GroqResult(
         triggers = triggers == null ? List.of() : List.copyOf(triggers);
         reason = reason == null ? "" : reason;
         command = command == null ? "" : command;
+        explain = explain == null ? "" : explain;
+    }
+
+    /** Совместимость со старыми вызовами без поля explain (пояснение). */
+    public GroqResult(boolean violation, String nick, String type, String duration, String rule,
+                      List<String> triggers, String reason, String command) {
+        this(violation, nick, type, duration, rule, triggers, reason, command, "");
     }
 
     public static GroqResult clean() {
-        return new GroqResult(false, "", "", "", "", List.of(), "Нарушений не обнаружено", "");
+        return new GroqResult(false, "", "", "", "", List.of(), "Нарушений не обнаружено", "", "");
     }
 
     public String normalizedType() {
         String t = this.type.trim().toLowerCase(Locale.ROOT);
-        if (t.startsWith("ban") || t.contains("бан")) {
+        String compact = t.replace("_", "").replace("-", "").replace(" ", "");
+        if (compact.startsWith("ipban") || compact.startsWith("banip") || compact.contains("ipбан")
+                || compact.contains("банпоip")) {
+            return "ipban";
+        }
+        if (compact.startsWith("kick") || compact.contains("кик")) {
+            return "kick";
+        }
+        if (compact.startsWith("warn") || compact.contains("варн") || compact.contains("предупрежд")) {
+            return "warn";
+        }
+        if (compact.startsWith("ban") || compact.contains("бан")) {
             return "ban";
         }
-        if (t.startsWith("mute") || t.startsWith("tempmute") || t.contains("мут")) {
+        if (compact.startsWith("mute") || compact.startsWith("tempmute") || compact.contains("мут")) {
             return "mute";
         }
         return t.isEmpty() ? "mute" : t;
     }
 
     /**
-     * Возвращает готовую команду наказания. Основной источник — шаблон команды
-     * из профиля сервера (muteCommand / banCommand): так команда всегда соответствует
-     * настройкам сервера, а не догадкам модели. Если шаблон пуст, используется
-     * команда от модели или стандартный шаблон.
+     * Возвращает готовую команду наказания по шаблону профиля сервера.
+     * Порядок аргументов и режим подстановки {reason} задаются в умной настройке профиля;
+     * модель команду не придумывает. fallbackNick (уже проверенный ник из чата) важнее
+     * ника из ответа модели, если он передан.
      */
     public String commandFor(ServerProfile profile, String fallbackNick) {
-        String finalNick = this.nick.isBlank() ? (fallbackNick == null ? "" : fallbackNick.trim()) : this.nick.trim();
+        String finalNick = fallbackNick == null || fallbackNick.isBlank()
+                ? this.nick.trim() : fallbackNick.trim();
         if (finalNick.isBlank()) {
             finalNick = "НикИгрока";
         }
         String typeNorm = this.normalizedType();
-        String finalDuration = this.duration.isBlank() ? (typeNorm.equals("ban") ? "7d" : "30m") : this.duration.trim();
+        String defaultDuration = durationDefaultForProfile(profile, typeNorm);
+        String finalDuration = this.duration.isBlank() ? defaultDuration : this.duration.trim();
         String finalRule = this.rule.isBlank() ? "-" : this.rule.trim();
+        String finalReason = this.reason.isBlank() ? "не указана" : this.reason.trim();
 
-        String template = typeNorm.equals("ban") ? profile.banCommand : profile.muteCommand;
-        if (template == null || template.isBlank()) {
-            template = this.command;
+        String template = CommandTemplate.templateForProfile(profile, typeNorm);
+        if (template.isBlank() && !this.command.isBlank()) {
+            template = this.command.trim();
         }
-        if (template == null || template.isBlank()) {
-            template = typeNorm.equals("ban")
-                    ? "/tempban {nick} {duration} {rule}"
-                    : "/tempmute {nick} {duration} {rule}";
+        if (template.isBlank()) {
+            template = CommandTemplate.defaultTemplateFor(typeNorm);
         }
-        String cmd = template.trim()
-                .replace("{nick}", finalNick)
-                .replace("{duration}", finalDuration)
-                .replace("{rule}", finalRule)
-                .replace("{type}", typeNorm);
-        return cmd.startsWith("/") ? cmd : "/" + cmd;
+        ReasonMode mode = CommandTemplate.modeForProfile(profile, typeNorm);
+        return CommandTemplate.render(template, mode, typeNorm, finalNick, finalDuration, finalRule, finalReason);
+    }
+
+    private static String durationDefaultForProfile(ServerProfile profile, String type) {
+        if (profile != null) {
+            String custom = switch (type) {
+                case "ban" -> profile.defaultBanDuration;
+                case "ipban" -> profile.defaultIpBanDuration;
+                case "mute" -> profile.defaultMuteDuration;
+                default -> "";
+            };
+            if (custom != null && !custom.isBlank()) {
+                return custom.trim();
+            }
+        }
+        return CommandTemplate.defaultDurationFor(type);
     }
 }

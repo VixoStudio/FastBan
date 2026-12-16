@@ -6,6 +6,7 @@ import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import ru.fastban.FastBanClient;
+import ru.fastban.command.CommandTemplate;
 import ru.fastban.config.ServerProfile;
 import ru.fastban.groq.GroqResult;
 
@@ -21,7 +22,7 @@ public final class ChatOutput {
     }
 
     public static void sendResult(FastBanClient mod, ServerProfile profile, String targetLine, String senderHint,
-                                  GroqResult result, boolean autoSendCommand) {
+                                  GroqResult result) {
         String profileName = profile.profileName == null || profile.profileName.isBlank() ? "без названия" : profile.profileName;
 
         if (!result.violation()) {
@@ -30,21 +31,23 @@ public final class ChatOutput {
             return;
         }
 
-        String nick = result.nick() == null || result.nick().isBlank() ? senderHint : result.nick().trim();
+        String nick = ChatParser.resolveNick(result.nick(), senderHint, targetLine);
         if (nick == null || nick.isBlank()) {
             nick = "неизвестно";
         }
         String type = result.normalizedType();
         String duration = result.duration() == null || result.duration().isBlank()
-                ? (type.equals("ban") ? "7d" : "30m") : result.duration().trim();
+                ? CommandTemplate.defaultDurationFor(type) : result.duration().trim();
         String rule = result.rule() == null || result.rule().isBlank() ? "-" : result.rule().trim();
         String reason = result.reason() == null || result.reason().isBlank() ? "не указана" : result.reason().trim();
+        String explain = result.explain() == null ? "" : result.explain().trim();
         String command = result.commandFor(profile, nick);
-        String typeRu = switch (type) {
-            case "ban" -> "бан";
-            case "mute" -> "мут";
-            default -> type;
-        };
+        String typeRu = CommandTemplate.labelRu(type);
+        String punishmentText = duration.isBlank() ? typeRu : typeRu + " на " + duration;
+
+        PendingPunishment pending = new PendingPunishment(command, nick, type, duration, rule, reason,
+                profileName, result.triggers(), explain);
+        String token = mod.registerPendingPunishment(pending);
 
         mod.addLocalMessage(prefix().append(
                 Text.literal("Нарушение по правилам \"" + profileName + "\"").formatted(Formatting.GRAY)));
@@ -78,9 +81,15 @@ public final class ChatOutput {
         mod.addLocalMessage(Text.literal(" Причина: ").formatted(Formatting.DARK_GRAY)
                 .append(Text.literal(reason).formatted(Formatting.GRAY)));
 
-        mod.addLocalMessage(Text.literal(" Наказание: ").formatted(Formatting.DARK_GRAY)
-                .append(Text.literal(typeRu + " на " + duration).formatted(Formatting.YELLOW)));
+        if (!explain.isEmpty()) {
+            mod.addLocalMessage(Text.literal(" Пояснение: ").formatted(Formatting.DARK_GRAY)
+                    .append(Text.literal(explain).formatted(Formatting.GRAY)));
+        }
 
+        mod.addLocalMessage(Text.literal(" Наказание: ").formatted(Formatting.DARK_GRAY)
+                .append(Text.literal(punishmentText).formatted(Formatting.YELLOW)));
+
+        String confirmToken = FastBanClient.INTERNAL_CLICK_PREFIX + "confirm:" + token;
         MutableText actions = Text.literal(" ");
         actions.append(Text.literal("[Подставить команду]").styled(style -> style
                 .withColor(Formatting.GREEN)
@@ -88,18 +97,13 @@ public final class ChatOutput {
                 .withClickEvent(new ClickEvent.SuggestCommand(command))
                 .withHoverEvent(new HoverEvent.ShowText(
                         Text.literal(command + "\nОткроет чат с готовой командой — проверь и нажми Enter")))));
-        if (autoSendCommand) {
-            actions.append(Text.literal("  "));
-            actions.append(Text.literal("[Выдать сразу]").styled(style -> style
-                    .withColor(Formatting.RED)
-                    .withBold(true)
-                    .withClickEvent(new ClickEvent.RunCommand(bareCommand(command)))
-                    .withHoverEvent(new HoverEvent.ShowText(
-                            Text.literal("Выполнить: /" + bareCommand(command))))));
-        } else {
-            actions.append(Text.literal("  "));
-            actions.append(Text.literal("(выдача сразу выключена в настройках)").formatted(Formatting.DARK_GRAY));
-        }
+        actions.append(Text.literal("  "));
+        actions.append(Text.literal("[Выдать…]").styled(style -> style
+                .withColor(Formatting.YELLOW)
+                .withBold(true)
+                .withClickEvent(new ClickEvent.SuggestCommand(confirmToken))
+                .withHoverEvent(new HoverEvent.ShowText(
+                        Text.literal("Откроет окно подтверждения.\nКоманда уйдёт на сервер только после нажатия «Подтвердить».")))));
         mod.addLocalMessage(actions);
 
         mod.addLocalMessage(Text.literal(" Команда: ").formatted(Formatting.DARK_GRAY)

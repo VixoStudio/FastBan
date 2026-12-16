@@ -1,5 +1,6 @@
 package ru.fastban.ui;
 
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.DrawContext;
@@ -14,18 +15,24 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Простое многострочное поле ввода с переносом строк по ширине, прокруткой
- * колёсиком и курсором (стрелки, Home/End, Backspace/Delete, Enter).
+ * Многострочное поле ввода с полноценным редактированием, как в обычном текстовом поле:
+ * выделение мышью (в том числе двойной клик — слово) и с Shift,
+ * Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V через системный буфер обмена,
+ * перенос строк по ширине, прокрутка колёсиком, мигающий курсор.
  */
 public final class MultiLineTextBox extends ClickableWidget {
     private static final int LINE_HEIGHT = 10;
     private static final int PADDING = 4;
     private static final int MAX_LENGTH = 20000;
+    private static final int SELECTION_BG = 0xFF2C4A6E;
 
     private final TextRenderer textRenderer;
     private final String placeholder;
     private String text;
     private int cursor;
+    /** Позиция, с которой начато выделение; -1 — выделения нет. */
+    private int selectionAnchor = -1;
+    private boolean dragging;
     private int scroll;
     private boolean dirty = true;
     private int layoutWidth = -1;
@@ -49,6 +56,7 @@ public final class MultiLineTextBox extends ClickableWidget {
     public void setText(String value) {
         this.text = value == null ? "" : value;
         this.cursor = Math.min(this.cursor, this.text.length());
+        this.selectionAnchor = -1;
         this.scroll = 0;
         this.dirty = true;
     }
@@ -64,6 +72,146 @@ public final class MultiLineTextBox extends ClickableWidget {
         super.setHeight(height);
         this.clampScroll();
     }
+
+    // ==================== Выделение ====================
+
+    private boolean hasSelection() {
+        return this.selectionAnchor >= 0 && this.selectionAnchor != this.cursor;
+    }
+
+    private int selectionStart() {
+        return Math.min(this.selectionAnchor, this.cursor);
+    }
+
+    private int selectionEnd() {
+        return Math.max(this.selectionAnchor, this.cursor);
+    }
+
+    private String selectedText() {
+        if (!this.hasSelection()) {
+            return "";
+        }
+        return this.text.substring(this.selectionStart(), this.selectionEnd());
+    }
+
+    private void clearSelection() {
+        this.selectionAnchor = -1;
+    }
+
+    private void selectAll() {
+        this.selectionAnchor = 0;
+        this.cursor = this.text.length();
+        this.ensureCursorVisible();
+    }
+
+    /** Двигает курсор; при extend выделение тянется от прежнего места курсора. */
+    private void moveCursor(int position, boolean extend) {
+        int target = Math.max(0, Math.min(this.text.length(), position));
+        if (extend) {
+            if (this.selectionAnchor < 0) {
+                this.selectionAnchor = this.cursor;
+            }
+        } else {
+            this.clearSelection();
+        }
+        this.cursor = target;
+        this.ensureCursorVisible();
+    }
+
+    // ==================== Правка текста ====================
+
+    private void replaceSelection(String value) {
+        int start = this.hasSelection() ? this.selectionStart() : this.cursor;
+        int end = this.hasSelection() ? this.selectionEnd() : this.cursor;
+        if (value.isEmpty()) {
+            // Пустая вставка = просто удалить выделение (Ctrl+A → Delete/Backspace/Cut).
+            if (end > start) {
+                this.text = this.text.substring(0, start) + this.text.substring(end);
+                this.cursor = start;
+                this.clearSelection();
+                this.changed();
+            }
+            return;
+        }
+        int insertable = Math.min(value.length(), MAX_LENGTH - (this.text.length() - (end - start)));
+        if (insertable <= 0) {
+            return;
+        }
+        String inserted = value.substring(0, insertable);
+        this.text = this.text.substring(0, start) + inserted + this.text.substring(end);
+        this.cursor = start + inserted.length();
+        this.clearSelection();
+        this.changed();
+    }
+
+    private void insert(String value) {
+        this.replaceSelection(value);
+    }
+
+    private void deleteSelection() {
+        if (this.hasSelection()) {
+            this.replaceSelection("");
+        }
+    }
+
+    private void deleteWordBeforeCursor() {
+        if (this.hasSelection()) {
+            this.deleteSelection();
+            return;
+        }
+        if (this.cursor <= 0) {
+            return;
+        }
+        int start = this.cursor;
+        while (start > 0 && this.text.charAt(start - 1) == ' ') {
+            start--;
+        }
+        while (start > 0 && this.text.charAt(start - 1) != ' ' && this.text.charAt(start - 1) != '\n') {
+            start--;
+        }
+        this.text = this.text.substring(0, start) + this.text.substring(this.cursor);
+        this.cursor = start;
+        this.changed();
+    }
+
+    private void copySelectionToClipboard(boolean cut) {
+        String value = this.selectedText();
+        if (value.isEmpty()) {
+            return;
+        }
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.keyboard != null) {
+            client.keyboard.setClipboard(value);
+        }
+        if (cut) {
+            this.deleteSelection();
+        }
+    }
+
+    private void pasteFromClipboard() {
+        MinecraftClient client = MinecraftClient.getInstance();
+        String value = client.keyboard == null ? null : client.keyboard.getClipboard();
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        // \r\n и одиночные \r сводим к \n: layout их понимает.
+        this.insert(value.replace("\r\n", "\n").replace('\r', '\n'));
+    }
+
+    /** Границы слова вокруг позиции (для двойного клика). */
+    private int[] wordBounds(int position) {
+        int start = position;
+        int end = position;
+        while (start > 0 && !Character.isWhitespace(this.text.charAt(start - 1))) {
+            start--;
+        }
+        while (end < this.text.length() && !Character.isWhitespace(this.text.charAt(end))) {
+            end++;
+        }
+        return new int[]{start, end};
+    }
+
+    // ==================== Layout и курсор ====================
 
     private int visibleLineCount() {
         return Math.max(1, (this.height - PADDING * 2) / LINE_HEIGHT);
@@ -157,31 +305,6 @@ public final class MultiLineTextBox extends ClickableWidget {
         this.ensureCursorVisible();
     }
 
-    private void insert(String value) {
-        if (this.text.length() + value.length() > MAX_LENGTH) {
-            return;
-        }
-        this.text = this.text.substring(0, this.cursor) + value + this.text.substring(this.cursor);
-        this.cursor += value.length();
-        this.changed();
-    }
-
-    private void deleteWordBeforeCursor() {
-        if (this.cursor <= 0) {
-            return;
-        }
-        int start = this.cursor;
-        while (start > 0 && this.text.charAt(start - 1) == ' ') {
-            start--;
-        }
-        while (start > 0 && this.text.charAt(start - 1) != ' ' && this.text.charAt(start - 1) != '\n') {
-            start--;
-        }
-        this.text = this.text.substring(0, start) + this.text.substring(this.cursor);
-        this.cursor = start;
-        this.changed();
-    }
-
     private int cursorLineStart() {
         int lineIndex = this.cursorLine();
         return lineIndex >= 0 && lineIndex < this.lines.size() ? this.lines.get(lineIndex).start() : 0;
@@ -192,7 +315,7 @@ public final class MultiLineTextBox extends ClickableWidget {
         return lineIndex >= 0 && lineIndex < this.lines.size() ? this.lines.get(lineIndex).end() : this.text.length();
     }
 
-    private void moveVertical(int delta) {
+    private void moveVertical(int delta, boolean extend) {
         this.ensureLayout();
         int current = this.cursorLine();
         int target = Math.max(0, Math.min(this.lines.size() - 1, current + delta));
@@ -214,21 +337,17 @@ public final class MultiLineTextBox extends ClickableWidget {
                 best = c;
             }
         }
-        this.cursor = to.start() + best;
+        this.moveCursor(to.start() + best, extend);
         this.ensureCursorVisible();
     }
 
-    @Override
-    public boolean mouseClicked(Click click, boolean doubled) {
-        if (!this.isInteractable() || click.button() != 0 || !this.isMouseOver(click.x(), click.y())) {
-            return false;
-        }
+    /** Позиция символа в тексте по координатам мыши внутри виджета. */
+    private int positionAt(double mouseX, double mouseY) {
         this.ensureLayout();
-        this.setFocused(true);
-        int row = (int) ((click.y() - (this.getY() + PADDING)) / LINE_HEIGHT);
+        int row = (int) ((mouseY - (this.getY() + PADDING)) / LINE_HEIGHT);
         int lineIndex = Math.max(0, Math.min(this.scroll + row, this.lines.size() - 1));
         Line line = this.lines.get(lineIndex);
-        int relativeX = (int) (click.x() - (this.getX() + PADDING));
+        int relativeX = (int) (mouseX - (this.getX() + PADDING));
         int best = 0;
         int bestDiff = Integer.MAX_VALUE;
         int length = line.end() - line.start();
@@ -240,9 +359,65 @@ public final class MultiLineTextBox extends ClickableWidget {
                 best = c;
             }
         }
-        this.cursor = line.start() + best;
+        return line.start() + best;
+    }
+
+    // ==================== События мыши ====================
+
+    @Override
+    public boolean mouseClicked(Click click, boolean doubled) {
+        if (!this.isInteractable() || click.button() != 0 || !this.isMouseOver(click.x(), click.y())) {
+            return false;
+        }
+        this.setFocused(true);
+        if (doubled) {
+            // Двойной клик — выделить слово под курсором.
+            int[] bounds = this.wordBounds(this.positionAt(click.x(), click.y()));
+            this.selectionAnchor = bounds[0];
+            this.cursor = bounds[1];
+            this.dragging = false;
+            return true;
+        }
+        this.cursor = this.positionAt(click.x(), click.y());
+        this.selectionAnchor = this.cursor;
+        this.dragging = true;
         return true;
     }
+
+    @Override
+    public boolean mouseReleased(Click click) {
+        if (click.button() == 0) {
+            this.dragging = false;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseDragged(Click click, double deltaX, double deltaY) {
+        if (!this.dragging || click.button() != 0) {
+            return false;
+        }
+        this.cursor = this.positionAt(click.x(), click.y());
+        this.ensureCursorVisible();
+        return true;
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (!this.isInteractable() || !this.isMouseOver(mouseX, mouseY)) {
+            return false;
+        }
+        this.ensureLayout();
+        int delta = (int) Math.signum(verticalAmount) * 2;
+        if (delta == 0) {
+            return false;
+        }
+        this.scroll -= delta;
+        this.clampScroll();
+        return true;
+    }
+
+    // ==================== Клавиатура ====================
 
     @Override
     public boolean keyPressed(KeyInput input) {
@@ -252,20 +427,51 @@ public final class MultiLineTextBox extends ClickableWidget {
         this.ensureLayout();
         int key = input.key();
         boolean ctrl = (input.modifiers() & GLFW.GLFW_MOD_CONTROL) != 0;
+        boolean shift = (input.modifiers() & GLFW.GLFW_MOD_SHIFT) != 0;
+
+        if (ctrl) {
+            switch (key) {
+                case GLFW.GLFW_KEY_A -> {
+                    this.selectAll();
+                    return true;
+                }
+                case GLFW.GLFW_KEY_C -> {
+                    this.copySelectionToClipboard(false);
+                    return true;
+                }
+                case GLFW.GLFW_KEY_X -> {
+                    this.copySelectionToClipboard(true);
+                    return true;
+                }
+                case GLFW.GLFW_KEY_V -> {
+                    this.pasteFromClipboard();
+                    return true;
+                }
+                default -> {
+                }
+            }
+        }
+
         switch (key) {
             case GLFW.GLFW_KEY_BACKSPACE -> {
-                if (ctrl) {
+                if (this.hasSelection()) {
+                    this.deleteSelection();
+                } else if (ctrl) {
                     this.deleteWordBeforeCursor();
                 } else if (this.cursor > 0) {
                     this.text = this.text.substring(0, this.cursor - 1) + this.text.substring(this.cursor);
                     this.cursor--;
+                    this.clearSelection();
                     this.changed();
                 }
                 return true;
             }
             case GLFW.GLFW_KEY_DELETE -> {
-                if (this.cursor < this.text.length()) {
+                if (this.hasSelection()) {
+                    this.deleteSelection();
+                } else if (this.cursor < this.text.length()) {
                     this.text = this.text.substring(0, this.cursor) + this.text.substring(this.cursor + 1);
+                    this.clearSelection();
                     this.changed();
                 }
                 return true;
@@ -275,36 +481,36 @@ public final class MultiLineTextBox extends ClickableWidget {
                 return true;
             }
             case GLFW.GLFW_KEY_LEFT -> {
-                if (this.cursor > 0) {
-                    this.cursor--;
-                }
+                int target = this.hasSelection() && !shift ? this.selectionStart() : this.cursor - 1;
+                this.moveCursor(shift ? this.cursor - 1 : target, shift);
                 this.ensureCursorVisible();
                 return true;
             }
             case GLFW.GLFW_KEY_RIGHT -> {
-                if (this.cursor < this.text.length()) {
-                    this.cursor++;
-                }
+                int target = this.hasSelection() && !shift ? this.selectionEnd() : this.cursor + 1;
+                this.moveCursor(shift ? this.cursor + 1 : target, shift);
                 this.ensureCursorVisible();
                 return true;
             }
             case GLFW.GLFW_KEY_UP -> {
-                this.moveVertical(-1);
+                this.moveVertical(-1, shift);
                 return true;
             }
             case GLFW.GLFW_KEY_DOWN -> {
-                this.moveVertical(1);
+                this.moveVertical(1, shift);
                 return true;
             }
             case GLFW.GLFW_KEY_HOME -> {
-                this.cursor = this.cursorLineStart();
-                this.ensureCursorVisible();
+                this.moveCursor(this.cursorLineStart(), shift);
                 return true;
             }
             case GLFW.GLFW_KEY_END -> {
-                this.cursor = this.cursorLineEnd();
-                this.ensureCursorVisible();
+                this.moveCursor(this.cursorLineEnd(), shift);
                 return true;
+            }
+            case GLFW.GLFW_KEY_ESCAPE -> {
+                this.clearSelection();
+                return false;
             }
             default -> {
                 return false;
@@ -325,20 +531,7 @@ public final class MultiLineTextBox extends ClickableWidget {
         return true;
     }
 
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (!this.isInteractable() || !this.isMouseOver(mouseX, mouseY)) {
-            return false;
-        }
-        this.ensureLayout();
-        int delta = (int) Math.signum(verticalAmount) * 2;
-        if (delta == 0) {
-            return false;
-        }
-        this.scroll -= delta;
-        this.clampScroll();
-        return true;
-    }
+    // ==================== Рендер ====================
 
     @Override
     protected void renderWidget(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
@@ -359,7 +552,35 @@ public final class MultiLineTextBox extends ClickableWidget {
             context.drawText(this.textRenderer, this.placeholder, innerX, innerY, Colors.TEXT_DISABLED, false);
         }
 
+        // Подсветка выделения по строкам.
+        if (this.hasSelection()) {
+            int selStart = this.selectionStart();
+            int selEnd = this.selectionEnd();
+            for (int row = 0; row < visible; row++) {
+                int lineIndex = this.scroll + row;
+                if (lineIndex >= this.lines.size()) {
+                    break;
+                }
+                Line line = this.lines.get(lineIndex);
+                if (line.end() < selStart || line.start() > selEnd) {
+                    continue;
+                }
+                int from = Math.max(line.start(), selStart);
+                int to = Math.min(line.end(), selEnd);
+                int x1 = innerX + this.textRenderer.getWidth(this.text.substring(line.start(), from));
+                int x2 = innerX + this.textRenderer.getWidth(this.text.substring(line.start(), to));
+                int y = innerY + row * LINE_HEIGHT;
+                if (x2 <= x1) {
+                    // Выделение попало на конец строки: рисуем полоску, чтобы пустая строка тоже была видна.
+                    context.fill(x1, y, x1 + 2, y + 9, SELECTION_BG);
+                } else {
+                    context.fill(x1, y, x2, y + 9, SELECTION_BG);
+                }
+            }
+        }
+
         int cursorLineIndex = this.cursorLine();
+        boolean blink = (System.currentTimeMillis() / 500) % 2 == 0;
         for (int row = 0; row < visible; row++) {
             int lineIndex = this.scroll + row;
             if (lineIndex >= this.lines.size()) {
@@ -371,7 +592,7 @@ public final class MultiLineTextBox extends ClickableWidget {
                 String shown = this.text.substring(line.start(), line.end());
                 context.drawText(this.textRenderer, shown, innerX, y, Colors.TEXT, false);
             }
-            if (focused && lineIndex == cursorLineIndex) {
+            if (focused && lineIndex == cursorLineIndex && (blink || this.dragging)) {
                 int column = Math.max(0, Math.min(this.cursor - line.start(), line.end() - line.start()));
                 int cursorX = innerX + this.textRenderer.getWidth(this.text.substring(line.start(), line.start() + column));
                 context.fill(cursorX, y, cursorX + 1, y + 9, Colors.ACCENT);

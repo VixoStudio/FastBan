@@ -2,6 +2,9 @@ package ru.fastban.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import ru.fastban.command.CommandTemplate;
+import ru.fastban.command.ReasonMode;
+import ru.fastban.config.LlmProvider;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +21,10 @@ import java.util.stream.Stream;
 /**
  * Загрузка и сохранение config/fastban/config.json и профилей серверов
  * в config/fastban/profiles/&lt;profile&gt;.json.
+ *
+ * Профиль создаётся «с нуля»: только название и сводка правил, без
+ * предзаполненных чужих правил. Команды наказаний настраиваются отдельно
+ * в окне умной настройки.
  */
 public final class ConfigManager {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -27,6 +34,8 @@ public final class ConfigManager {
     private final Path profilesDir;
     private final List<ServerProfile> profiles = new ArrayList<>();
     private FastBanConfig config = new FastBanConfig();
+    /** Версия списка профилей: меняется при загрузке, создании, удалении и сохранении. */
+    private int profilesRevision;
 
     public ConfigManager(Path configDir) {
         this.baseDir = configDir.resolve("fastban");
@@ -65,15 +74,13 @@ public final class ConfigManager {
         }
 
         if (this.profiles.isEmpty()) {
-            ServerProfile funTime = defaultFunTime();
-            ServerProfile bixLand = defaultBixLand();
-            this.profiles.add(funTime);
-            this.profiles.add(bixLand);
-            this.writeProfile(funTime);
-            this.writeProfile(bixLand);
+            ServerProfile blank = blankProfile("Мой сервер");
+            this.profiles.add(blank);
+            this.writeProfile(blank);
         }
 
         this.sortProfiles();
+        this.profilesRevision++;
         if (this.findProfile(this.config.activeProfile) == null) {
             this.config.activeProfile = this.profiles.get(0).profileName;
             this.saveConfig();
@@ -86,9 +93,20 @@ public final class ConfigManager {
 
     public synchronized void saveConfig() {
         try {
-            Files.createDirectories(this.baseDir);
-            Files.writeString(this.configPath, GSON.toJson(this.config), StandardCharsets.UTF_8);
+            writeAtomic(this.configPath, GSON.toJson(this.config));
         } catch (IOException ignored) {
+        }
+    }
+
+    /** Атомарная запись: сначала во временный файл, затем переименование. */
+    private static void writeAtomic(Path target, String content) throws IOException {
+        Files.createDirectories(target.getParent());
+        Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
+        Files.writeString(tmp, content, StandardCharsets.UTF_8);
+        try {
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException atomicFailed) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -98,6 +116,10 @@ public final class ConfigManager {
 
     public List<ServerProfile> getProfiles() {
         return Collections.unmodifiableList(this.profiles);
+    }
+
+    public int getProfilesRevision() {
+        return this.profilesRevision;
     }
 
     public ServerProfile findProfile(String name) {
@@ -156,12 +178,14 @@ public final class ConfigManager {
         }
         this.writeProfile(profile);
         this.sortProfiles();
+        this.profilesRevision++;
         if (this.findProfile(this.config.activeProfile) == null) {
             this.config.activeProfile = newName;
         }
         this.saveConfig();
     }
 
+    /** Создаёт новый пустой профиль: без чужих правил и примеров. */
     public synchronized ServerProfile createProfile() {
         String base = "Новый профиль";
         String name = base;
@@ -170,16 +194,11 @@ public final class ConfigManager {
             name = base + " " + counter;
             counter++;
         }
-        ServerProfile profile = new ServerProfile(
-                name,
-                "",
-                "/tempmute {nick} {duration} {rule}",
-                "/tempban {nick} {duration} {rule}",
-                "Правила сервера (впиши сюда пункты и сроки наказаний):\n1.1 Пример пункта — мут 30m\n1.2 Пример пункта — бан 7d"
-        );
+        ServerProfile profile = blankProfile(name);
         this.profiles.add(profile);
         this.writeProfile(profile);
         this.sortProfiles();
+        this.profilesRevision++;
         return profile;
     }
 
@@ -188,6 +207,7 @@ public final class ConfigManager {
             return false;
         }
         this.profiles.remove(profile);
+        this.profilesRevision++;
         try {
             Files.deleteIfExists(this.profilePath(profile.profileName));
         } catch (IOException ignored) {
@@ -228,15 +248,142 @@ public final class ConfigManager {
         if (this.config.apiKey == null) {
             this.config.apiKey = "";
         }
-        if (this.config.model == null || this.config.model.isBlank()) {
-            this.config.model = FastBanConfig.DEFAULT_MODEL;
+        LlmProvider p = LlmProvider.fromId(this.config.provider);
+        boolean changed = !p.id.equals(this.config.provider);
+        this.config.provider = p.id;
+        if (this.config.providerKeys == null) {
+            this.config.providerKeys = new java.util.HashMap<>();
+            changed = true;
         }
-        if (this.config.fallbackModel == null || this.config.fallbackModel.isBlank()) {
-            this.config.fallbackModel = FastBanConfig.DEFAULT_FALLBACK_MODEL;
+        if (this.config.providerKeyPools == null) {
+            this.config.providerKeyPools = new java.util.HashMap<>();
+            changed = true;
+        }
+
+        // Чистим старую карту одиночных ключей.
+        java.util.Iterator<java.util.Map.Entry<String, String>> legacyIter = this.config.providerKeys.entrySet().iterator();
+        while (legacyIter.hasNext()) {
+            java.util.Map.Entry<String, String> entry = legacyIter.next();
+            String clean = FastBanConfig.sanitizeKey(entry.getValue());
+            if (entry.getKey() == null || entry.getKey().isBlank() || clean.isEmpty() || !isKnownProviderId(entry.getKey())) {
+                legacyIter.remove();
+                changed = true;
+            } else if (!clean.equals(entry.getValue())) {
+                entry.setValue(clean);
+                changed = true;
+            }
+        }
+
+        // Синхронизируем пулы ключей и первое значение в providerKeys.
+        for (LlmProvider provider : LlmProvider.values()) {
+            java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+            java.util.List<String> pool = this.config.providerKeyPools.get(provider.id);
+            if (pool != null) {
+                for (String raw : pool) {
+                    String clean = FastBanConfig.sanitizeKey(raw);
+                    if (!clean.isEmpty()) {
+                        keys.add(clean);
+                    }
+                }
+            }
+            String single = FastBanConfig.sanitizeKey(this.config.providerKeys.get(provider.id));
+            if (!single.isEmpty()) {
+                keys.add(single);
+            }
+            if (keys.isEmpty()) {
+                if (this.config.providerKeyPools.remove(provider.id) != null) {
+                    changed = true;
+                }
+                if (this.config.providerKeys.remove(provider.id) != null) {
+                    changed = true;
+                }
+            } else {
+                java.util.List<String> cleaned = new java.util.ArrayList<>(keys);
+                if (!cleaned.equals(this.config.providerKeyPools.get(provider.id))) {
+                    this.config.providerKeyPools.put(provider.id, cleaned);
+                    changed = true;
+                }
+                if (!keys.iterator().next().equals(this.config.providerKeys.get(provider.id))) {
+                    this.config.providerKeys.put(provider.id, keys.iterator().next());
+                    changed = true;
+                }
+            }
+        }
+        // Чистим пулы неизвестных id, оставшиеся от старых сборок.
+        java.util.Iterator<java.util.Map.Entry<String, java.util.List<String>>> poolIter =
+                this.config.providerKeyPools.entrySet().iterator();
+        while (poolIter.hasNext()) {
+            java.util.Map.Entry<String, java.util.List<String>> entry = poolIter.next();
+            if (entry.getKey() == null || entry.getValue() == null || entry.getValue().isEmpty()
+                    || !isKnownProviderId(entry.getKey())) {
+                poolIter.remove();
+                changed = true;
+            }
+        }
+
+        // Ключ из старого общего поля apiKey переносим текущему провайдеру,
+        // если у него ещё нет сохранённого ключа в картах.
+        String currentKey = FastBanConfig.sanitizeKey(this.config.apiKey);
+        java.util.List<String> storedPool = this.config.providerKeyPools.get(p.id);
+        String storedSingle = FastBanConfig.sanitizeKey(this.config.providerKeys.get(p.id));
+        boolean hasStored = (storedPool != null && !storedPool.isEmpty()) || !storedSingle.isEmpty();
+        if (p == LlmProvider.POLLINATIONS && !currentKey.isEmpty() && !hasStored) {
+            // Очень старый конфиг: один apiKey (Groq) и не было поля provider.
+            java.util.List<String> groqPool = this.config.providerKeyPools.get(LlmProvider.GROQ.id);
+            String groqSingle = FastBanConfig.sanitizeKey(this.config.providerKeys.get(LlmProvider.GROQ.id));
+            boolean groqHas = (groqPool != null && !groqPool.isEmpty()) || !groqSingle.isEmpty();
+            if (!groqHas) {
+                p = LlmProvider.GROQ;
+                this.config.provider = p.id;
+                if (this.config.model == null || this.config.model.isBlank()
+                        || this.config.model.equalsIgnoreCase(LlmProvider.POLLINATIONS.defaultModel)) {
+                    this.config.model = p.defaultModel;
+                }
+                if (this.config.fallbackModel == null || this.config.fallbackModel.isBlank()
+                        || this.config.fallbackModel.equalsIgnoreCase(LlmProvider.POLLINATIONS.defaultModel)) {
+                    this.config.fallbackModel = p.defaultFallbackModel;
+                }
+                changed = true;
+            }
+        }
+        if (!hasStored && p.needsKey() && !currentKey.isEmpty()) {
+            this.config.setKeysFor(p, java.util.List.of(currentKey));
+            changed = true;
+        }
+        String primary = this.config.keyFor(p);
+        if (!primary.equals(this.config.apiKey)) {
+            this.config.apiKey = primary;
+            changed = true;
+        }
+
+        // Старые модели Groq заменяем на актуальные; чужие для Pollinations — на дефолт.
+        if (this.config.model == null || this.config.model.isBlank() || isForeignModel(this.config.model, p)) {
+            this.config.model = p.defaultModel;
+            changed = true;
+        }
+        if (this.config.fallbackModel == null || this.config.fallbackModel.isBlank()
+                || isForeignModel(this.config.fallbackModel, p)) {
+            this.config.fallbackModel = p.defaultFallbackModel;
+            changed = true;
         }
         if (this.config.activeProfile == null) {
             this.config.activeProfile = "";
         }
+        if (changed) {
+            this.saveConfig();
+        }
+    }
+
+    /** Модель от удалённого/чужого провайдера, которую пора заменить дефолтом текущего. */
+    private static boolean isForeignModel(String model, LlmProvider p) {
+        if (model == null || model.isBlank()) {
+            return false;
+        }
+        if (FastBanConfig.isLegacyModel(model)) {
+            return true;
+        }
+        // У Pollinations имена моделей без слэша; «Qwen/...» — след удалённого SiliconFlow/Groq.
+        return p == LlmProvider.POLLINATIONS && model.contains("/");
     }
 
     private void normalizeProfile(ServerProfile profile, String fallbackName) {
@@ -246,36 +393,55 @@ public final class ConfigManager {
         if (profile.serverAddress == null) {
             profile.serverAddress = "";
         }
-        if (profile.muteCommand == null) {
-            profile.muteCommand = "";
-        }
-        if (profile.banCommand == null) {
-            profile.banCommand = "";
-        }
         if (profile.rulesText == null) {
             profile.rulesText = "";
         }
+        for (String type : CommandTemplate.TYPES) {
+            CommandTemplate.setTemplateForProfile(profile, type, CommandTemplate.templateForProfile(profile, type));
+            CommandTemplate.setModeForProfile(profile, type, CommandTemplate.modeForProfile(profile, type).key());
+        }
+        profile.defaultMuteDuration = normalizeDuration(profile.defaultMuteDuration, ServerProfile.DEFAULT_MUTE_DURATION);
+        profile.defaultBanDuration = normalizeDuration(profile.defaultBanDuration, ServerProfile.DEFAULT_BAN_DURATION);
+        profile.defaultIpBanDuration = normalizeDuration(profile.defaultIpBanDuration, ServerProfile.DEFAULT_IPBAN_DURATION);
+    }
+
+    private static String normalizeDuration(String value, String fallback) {
+        String clean = value == null ? "" : value.trim().replace(' ', '_');
+        if (clean.isEmpty()) {
+            clean = fallback;
+        }
+        return clean.length() > 24 ? clean.substring(0, 24) : clean;
+    }
+
+    private static ServerProfile blankProfile(String name) {
+        ServerProfile profile = new ServerProfile();
+        profile.profileName = normalizeName(name);
+        profile.serverAddress = "";
+        profile.muteCommand = ServerProfile.DEFAULT_MUTE_COMMAND;
+        profile.banCommand = ServerProfile.DEFAULT_BAN_COMMAND;
+        profile.muteReasonMode = ServerProfile.DEFAULT_MUTE_REASON_MODE;
+        profile.banReasonMode = ServerProfile.DEFAULT_BAN_REASON_MODE;
+        profile.rulesText = "";
+        return profile;
     }
 
     private void sortProfiles() {
         this.profiles.sort(Comparator
-                .comparingInt((ServerProfile p) -> {
-                    if ("FunTime".equalsIgnoreCase(p.profileName)) {
-                        return 0;
-                    }
-                    if ("BixLand".equalsIgnoreCase(p.profileName)) {
-                        return 1;
-                    }
-                    return 2;
-                })
-                .thenComparing(p -> p.profileName == null ? "" : p.profileName.toLowerCase(Locale.ROOT))
-                .thenComparingInt(System::identityHashCode));
+                .comparing((ServerProfile p) -> p.profileName == null ? "" : p.profileName.toLowerCase(Locale.ROOT)));
+    }
+
+    private static boolean isKnownProviderId(String id) {
+        for (LlmProvider provider : LlmProvider.values()) {
+            if (provider.id.equals(id)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void writeProfile(ServerProfile profile) {
         try {
-            Files.createDirectories(this.profilesDir);
-            Files.writeString(this.profilePath(profile.profileName), GSON.toJson(profile), StandardCharsets.UTF_8);
+            writeAtomic(this.profilePath(profile.profileName), GSON.toJson(profile));
         } catch (IOException ignored) {
         }
     }
@@ -316,46 +482,5 @@ public final class ConfigManager {
             }
             return fallback;
         }
-    }
-
-    private static ServerProfile defaultFunTime() {
-        return new ServerProfile(
-                "FunTime",
-                "funtime.su",
-                "/tempmute {nick} {duration} {rule}",
-                "/tempban {nick} {duration} {rule}",
-                """
-                Правила чата FunTime (пример — отредактируй под актуальные правила сервера)
-
-                2.1 Оскорбление игроков и их родственников — мут 30m, при повторе 2h.
-                2.2 Нецензурная лексика, в том числе завуалированная (разбитая символами, цифрами, опечатками) — мут 15m.
-                2.3 Реклама других серверов и сторонних ресурсов — бан 7d.
-                2.4 Спам и флуд одинаковыми сообщениями — мут 10m.
-                2.5 Провокации и разжигание конфликтов — мут 1h.
-                2.6 Обман и мошенничество в сделках — бан 14d.
-                2.7 Продажа игровых ценностей за реальные деньги — бан 30d.
-                2.8 Разглашение личных данных других игроков — бан permanent.
-                """
-        );
-    }
-
-    private static ServerProfile defaultBixLand() {
-        return new ServerProfile(
-                "BixLand",
-                "bixland.ru",
-                "/mute {nick} {duration} {rule}",
-                "/ban {nick} {duration} {rule}",
-                """
-                Правила чата BixLand (пример — отредактируй под актуальные правила сервера)
-
-                1.1 Неуважение к игрокам и администрации — мут 1h.
-                1.2 Нецензурная лексика, в том числе замаскированная — мут 30m.
-                1.3 Реклама сторонних серверов и сайтов — бан 30d.
-                1.4 Флуд и спам — мут 20m.
-                1.5 Попытка обхода мута с другого аккаунта — бан 7d.
-                1.6 Токсичное поведение и провокации — мут 2h.
-                1.7 Продажа аккаунтов и вещей за реальные деньги — бан permanent.
-                """
-        );
     }
 }

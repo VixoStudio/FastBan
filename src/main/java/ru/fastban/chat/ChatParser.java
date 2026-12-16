@@ -14,7 +14,50 @@ public final class ChatParser {
     }
 
     public static String stripFormatting(String text) {
-        return text == null ? "" : FORMATTING.matcher(text).replaceAll("");
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        if (text.indexOf('§') < 0) {
+            return text;
+        }
+        return FORMATTING.matcher(text).replaceAll("");
+    }
+
+    /** Схлопывает любые пробельные символы в один пробел (без регулярных выражений). */
+    public static String collapseWhitespace(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        boolean space = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) {
+                space = sb.length() > 0;
+            } else {
+                if (space) {
+                    sb.append(' ');
+                    space = false;
+                }
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Убирает все пробельные символы из строки (для сравнения текста чата). */
+    public static String removeWhitespace(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /**
@@ -50,5 +93,50 @@ public final class ChatParser {
         }
         String candidate = parts[parts.length - 1];
         return NICK.matcher(candidate).matches() ? candidate : "";
+    }
+
+    /**
+     * Итоговый ник для команды: ник из парсера строки чата важнее ответа модели,
+     * если модель просто потеряла подчёркивания/скобки/регистр (частая ошибка:
+     * «_v1x0_» → «v1x0»). Если модель вернула пустой ник — тоже берём ник парсера.
+     */
+    public static String resolveNick(String aiNick, String senderHint, String targetLine) {
+        String ai = aiNick == null ? "" : aiNick.trim();
+        String hint = senderHint == null ? "" : senderHint.trim();
+        if (hint.isEmpty()) {
+            return ai;
+        }
+        if (ai.isEmpty() || ai.equalsIgnoreCase(hint)) {
+            return hint;
+        }
+        String aiCanon = canonicalNick(ai);
+        String hintCanon = canonicalNick(hint);
+        if (!aiCanon.isEmpty() && aiCanon.equalsIgnoreCase(hintCanon)) {
+            return hint;
+        }
+        // Если сообщение явно начинается с ник-префикса из парсера, а модель вернула
+        // лишь часть ника (например, без подчёркиваний) — тоже доверяем парсеру.
+        String plain = stripFormatting(targetLine == null ? "" : targetLine).trim();
+        if (!hint.isEmpty() && (plain.startsWith("<" + hint + ">") || plain.startsWith(hint + ":")
+                || plain.startsWith(hint + " »") || plain.startsWith(hint + " >"))
+                && hint.toLowerCase(java.util.Locale.ROOT).contains(aiCanon)
+                && !aiCanon.isEmpty()) {
+            return hint;
+        }
+        return ai;
+    }
+
+    private static String canonicalNick(String value) {
+        StringBuilder sb = new StringBuilder();
+        if (value == null) {
+            return "";
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
     }
 }

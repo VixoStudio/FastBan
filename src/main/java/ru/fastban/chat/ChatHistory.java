@@ -32,7 +32,7 @@ public final class ChatHistory {
     public synchronized List<ChatEntry> snapshotFor(String targetLine) {
         List<ChatEntry> list = new ArrayList<>(this.entries);
         String targetClean = ChatParser.stripFormatting(targetLine).trim();
-        String targetJoined = targetClean.replaceAll("\\s+", " ");
+        String targetJoined = ChatParser.collapseWhitespace(targetClean);
         for (int i = list.size() - 1; i >= 0; i--) {
             ChatEntry entry = list.get(i);
             String text = entry.text().trim();
@@ -40,8 +40,8 @@ public final class ChatHistory {
                     ? text
                     : entry.sender().trim() + ": " + text);
             if (text.equals(targetClean)
-                    || text.replaceAll("\\s+", " ").equals(targetJoined)
-                    || joined.replaceAll("\\s+", " ").equals(targetJoined)) {
+                    || ChatParser.collapseWhitespace(text).equals(targetJoined)
+                    || ChatParser.collapseWhitespace(joined).equals(targetJoined)) {
                 list.remove(i);
                 break;
             }
