@@ -1,6 +1,7 @@
 # Gradle
 .gradle/
 build/
+release/
 run/
 out/
 *.log

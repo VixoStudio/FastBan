@@ -3,7 +3,30 @@ plugins {
     id 'java'
 }
 
-version = "${mod_version}"
+// Целевая версия Minecraft: -Pmc=1.21.10 (по умолчанию 1.21.11).
+// Параметры для каждой версии лежат в versions/<mc>.properties, поэтому новая
+// совместимая версия добавляется одним файлом, без правок исходников.
+def targetMc = (project.findProperty("mc") ?: "1.21.11").toString()
+def versionProps = new Properties()
+def versionPropsFile = file("versions/${targetMc}.properties")
+if (versionPropsFile.exists()) {
+    versionPropsFile.withInputStream { versionProps.load(it) }
+}
+def prop = { String key, Object fallback ->
+    def value = versionProps.getProperty(key)
+    if (value == null || value.isEmpty()) {
+        value = project.findProperty(key)
+    }
+    return (value == null || value.isEmpty()) ? fallback : value.toString()
+}
+def mcVersion = targetMc
+def yarnMappings = prop("yarn_mappings", project.yarn_mappings)
+def loaderVersion = prop("loader_version", project.loader_version)
+def fabricVersion = prop("fabric_version", project.fabric_version)
+def mcDependency = prop("mc_dependency", mcVersion)
+def modVersion = "${mod_version}"
+// 1.21.11 keeps the original file name; other targets get an explicit -mcX.Y.Z suffix.
+version = mcVersion == "1.21.11" ? modVersion : "${modVersion}-mc${mcVersion}"
 group = "${maven_group}"
 
 base {
@@ -16,16 +39,17 @@ repositories {
 }
 
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    minecraft "com.mojang:minecraft:${mcVersion}"
+    mappings "net.fabricmc:yarn:${yarnMappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${loaderVersion}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabricVersion}"
 }
 
 processResources {
-    inputs.property "version", project.version
+    inputs.property "version", modVersion
+    inputs.property "mc_dependency", mcDependency
     filesMatching("fabric.mod.json") {
-        expand "version": project.version
+        expand version: modVersion, mc_dependency: mcDependency
     }
 }
 

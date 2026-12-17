@@ -1,10 +1,10 @@
 # FastBan — модерация чата для Minecraft
 
-Клиентский Fabric-мод для **Minecraft 1.21.11** (Java 21): быстрая проверка сообщений чата на нарушения правил сервера через OpenAI-совместимого провайдера (бесплатные без ключа работают автоматически; GLM, Gemini, HuggingFace, SambaNova, Groq, OpenRouter, Cerebras, NVIDIA NIM, GitHub Models — со своим ключом) с подтверждением каждой выдачи наказания.
+Клиентский Fabric-мод для **Minecraft 1.21.9–1.21.11** (Java 21): быстрая проверка сообщений чата на нарушения правил сервера через OpenAI-совместимого провайдера (бесплатные без ключа работают автоматически; GLM, Gemini, HuggingFace, SambaNova, Groq, OpenRouter, Cerebras, NVIDIA NIM, GitHub Models — со своим ключом) с подтверждением каждой выдачи наказания.
 
 Клик по сообщению в чате с настроенным сочетанием (по умолчанию **Shift + ЛКМ**) или двойной клик ЛКМ → FastBan сверяет его с правилами активного профиля сервера → в чат приходит готовый вердикт с триггерами и кнопками `[Подставить команду]` / `[Выдать…]` (окно подтверждения). Команда уходит на сервер только после вашего явного «Подтвердить и выдать».
 
-> **Fast** client-side chat moderation for Minecraft 1.21.11 (Fabric): click a chat message with the configured trigger (Shift + LMB by default), FastBan checks it against your server rules and builds the mute/ban command — sent only after your explicit confirmation.
+> **Fast** client-side chat moderation for Minecraft 1.21.9–1.21.11 (Fabric): click a chat message with the configured trigger (Shift + LMB by default), FastBan checks it against your server rules and builds the mute/ban command — sent only after your explicit confirmation.
 
 ## Возможности
 
@@ -61,18 +61,21 @@
 
 | Что | Версия |
 |---|---|
-| Minecraft | 1.21.11 |
+| Minecraft | 1.21.9 / 1.21.10 / 1.21.11 (отдельный jar под каждую версию) |
 | Fabric Loader | 0.17.3+ |
-| Fabric API | 0.141.x+1.21.11 |
+| Fabric API | 0.141.x+1.21.11 / 0.138.x+1.21.10 / 0.134.x+1.21.9 |
 | Java | 21 |
 | API-ключ провайдера | Не обязателен: скрытые бесплатные провайдеры без ключа (OVH AI, LLM7, AI Horde, локальные) работают автоматически; GLM / Gemini / HuggingFace / SambaNova / Groq / OpenRouter / Cerebras / NVIDIA NIM / GitHub Models — свой пул ключей (хранится отдельно для каждого провайдера) |
 
 ## Установка
 
-1. Установите Fabric Loader для Minecraft 1.21.11.
+1. Установите Fabric Loader для нужной версии Minecraft (1.21.9, 1.21.10 или 1.21.11).
 2. Положите в папку `mods`:
-   - `fabric-api-0.141.7+1.21.11.jar` (или новее для 1.21.11);
-   - `fastban-1.1.0.jar` из [Releases](https://github.com/VixoStudio/FastBan/releases).
+   - Fabric API для вашей версии: `0.134.x+1.21.9`, `0.138.x+1.21.10` или `0.141.x+1.21.11`;
+   - FastBan из [Releases](https://github.com/VixoStudio/FastBan/releases) или `release/`:
+     - `fastban-1.1.0.jar` — для Minecraft **1.21.11**;
+     - `fastban-1.1.0-mc1.21.10.jar` — для Minecraft **1.21.10**;
+     - `fastban-1.1.0-mc1.21.9.jar` — для Minecraft **1.21.9**.
 3. Запустите игру.
 
 Пути к папке `mods`:
@@ -221,12 +224,20 @@
 ```powershell
 git clone https://github.com/VixoStudio/FastBan.git
 cd FastBan
-.\gradlew.bat build
+.\gradlew.bat build                      # Minecraft 1.21.11 (по умолчанию)
+.\gradlew.bat build '-Pmc=1.21.10'       # Minecraft 1.21.10
+.\gradlew.bat build '-Pmc=1.21.9'        # Minecraft 1.21.9
 ```
 
-Готовый мод: `build/libs/fastban-1.1.0.jar` (не `*-sources.jar`).
+Собрать сразу все версии из `versions/*.properties` в папку `release/`:
 
-Стек: Fabric Loom 1.17.21, Yarn `1.21.11+build.6`, Fabric Loader 0.20.1, Fabric API 0.141.7+1.21.11, Gradle 9.5.0 (wrapper в комплекте), Gson (в составе Fabric API/Minecraft).
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-all.ps1
+```
+
+Готовый мод: `build/libs/fastban-1.1.0.jar` для 1.21.11 или `build/libs/fastban-1.1.0-mc<версия>.jar` для остальных целей (не `*-sources.jar`). Исходники для 1.21.9–1.21.11 общие и не требуют правок; параметры конкретной версии (Yarn, Fabric API, зависимость в `fabric.mod.json`) лежат в `versions/<версия>.properties` — для новой совместимой версии достаточно добавить туда файл.
+
+Стек: Fabric Loom 1.17.21, Yarn `1.21.11+build.6` / `1.21.10+build.3` / `1.21.9+build.1`, Fabric Loader 0.20.1, Fabric API `0.141.7+1.21.11` / `0.138.4+1.21.10` / `0.134.1+1.21.9`, Gradle 9.5.0 (wrapper в комплекте), Gson (в составе Fabric API/Minecraft).
 
 ## Совместимость
 
