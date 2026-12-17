@@ -1,6 +1,7 @@
 package ru.fastban.command;
 
 import ru.fastban.config.ServerProfile;
+import ru.fastban.i18n.Lang;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -52,11 +53,11 @@ public final class CommandTemplate {
 
     public static String labelRu(String type) {
         return switch (normalizeType(type)) {
-            case "ban" -> "бан";
-            case "ipban" -> "IP-бан";
-            case "kick" -> "кик";
-            case "warn" -> "предупреждение";
-            default -> "мут";
+            case "ban" -> Lang.tr("бан");
+            case "ipban" -> Lang.tr("IP-бан");
+            case "kick" -> Lang.tr("кик");
+            case "warn" -> Lang.tr("предупреждение");
+            default -> Lang.tr("мут");
         };
     }
 

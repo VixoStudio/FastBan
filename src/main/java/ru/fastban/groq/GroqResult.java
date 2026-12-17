@@ -1,4 +1,5 @@
 package ru.fastban.groq;
+import ru.fastban.i18n.Lang;
 
 import ru.fastban.command.CommandTemplate;
 import ru.fastban.command.ReasonMode;
@@ -37,26 +38,26 @@ public record GroqResult(
     }
 
     public static GroqResult clean() {
-        return new GroqResult(false, "", "", "", "", List.of(), "Нарушений не обнаружено", "", "");
+        return new GroqResult(false, "", "", "", "", List.of(), Lang.tr("Нарушений не обнаружено"), "", "");
     }
 
     public String normalizedType() {
         String t = this.type.trim().toLowerCase(Locale.ROOT);
         String compact = t.replace("_", "").replace("-", "").replace(" ", "");
-        if (compact.startsWith("ipban") || compact.startsWith("banip") || compact.contains("ipбан")
-                || compact.contains("банпоip")) {
+        if (compact.startsWith("ipban") || compact.startsWith("banip") || compact.contains(Lang.tr("ipбан"))
+                || compact.contains(Lang.tr("банпоip"))) {
             return "ipban";
         }
-        if (compact.startsWith("kick") || compact.contains("кик")) {
+        if (compact.startsWith("kick") || compact.contains(Lang.tr("кик"))) {
             return "kick";
         }
-        if (compact.startsWith("warn") || compact.contains("варн") || compact.contains("предупрежд")) {
+        if (compact.startsWith("warn") || compact.contains(Lang.tr("варн")) || compact.contains(Lang.tr("предупрежд"))) {
             return "warn";
         }
-        if (compact.startsWith("ban") || compact.contains("бан")) {
+        if (compact.startsWith("ban") || compact.contains(Lang.tr("бан"))) {
             return "ban";
         }
-        if (compact.startsWith("mute") || compact.startsWith("tempmute") || compact.contains("мут")) {
+        if (compact.startsWith("mute") || compact.startsWith("tempmute") || compact.contains(Lang.tr("мут"))) {
             return "mute";
         }
         return t.isEmpty() ? "mute" : t;
@@ -72,13 +73,12 @@ public record GroqResult(
         String finalNick = fallbackNick == null || fallbackNick.isBlank()
                 ? this.nick.trim() : fallbackNick.trim();
         if (finalNick.isBlank()) {
-            finalNick = "НикИгрока";
+            finalNick = Lang.tr("НикИгрока");
         }
         String typeNorm = this.normalizedType();
-        String defaultDuration = durationDefaultForProfile(profile, typeNorm);
-        String finalDuration = this.duration.isBlank() ? defaultDuration : this.duration.trim();
+        String finalDuration = durationFor(profile, typeNorm, this.duration);
         String finalRule = this.rule.isBlank() ? "-" : this.rule.trim();
-        String finalReason = this.reason.isBlank() ? "не указана" : this.reason.trim();
+        String finalReason = this.reason.isBlank() ? Lang.tr("не указана") : this.reason.trim();
 
         String template = CommandTemplate.templateForProfile(profile, typeNorm);
         if (template.isBlank() && !this.command.isBlank()) {
@@ -89,6 +89,15 @@ public record GroqResult(
         }
         ReasonMode mode = CommandTemplate.modeForProfile(profile, typeNorm);
         return CommandTemplate.render(template, mode, typeNorm, finalNick, finalDuration, finalRule, finalReason);
+    }
+
+    /** Итоговый срок: из ответа модели, иначе срок по умолчанию из профиля (или общий). */
+    public static String durationFor(ServerProfile profile, String type, String rawDuration) {
+        String normalizedType = CommandTemplate.normalizeType(type);
+        if (rawDuration != null && !rawDuration.isBlank()) {
+            return rawDuration.trim();
+        }
+        return durationDefaultForProfile(profile, normalizedType);
     }
 
     private static String durationDefaultForProfile(ServerProfile profile, String type) {

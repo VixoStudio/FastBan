@@ -1,4 +1,5 @@
 package ru.fastban.ui;
+import ru.fastban.i18n.Lang;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
@@ -49,7 +50,7 @@ public final class CommandSetupScreen extends Screen {
     private List<String> argsCache = List.of();
 
     public CommandSetupScreen(Screen parent, ServerProfile profile, String originalName) {
-        super(Text.literal("FastBan — умная настройка команд"));
+        super(Text.literal(Lang.tr("FastBan — умная настройка команд")));
         this.parent = parent;
         this.profile = profile;
         this.originalName = originalName;
@@ -80,11 +81,11 @@ public final class CommandSetupScreen extends Screen {
 
     private static String tabLabel(String type) {
         return switch (CommandTemplate.normalizeType(type)) {
-            case "ban" -> "Бан";
-            case "ipban" -> "IP-бан";
-            case "kick" -> "Кик";
-            case "warn" -> "Варн";
-            default -> "Мут";
+            case "ban" -> Lang.tr("Бан");
+            case "ipban" -> Lang.tr("IP-бан");
+            case "kick" -> Lang.tr("Кик");
+            case "warn" -> Lang.tr("Варн");
+            default -> Lang.tr("Мут");
         };
     }
 
@@ -169,7 +170,7 @@ public final class CommandSetupScreen extends Screen {
         int fieldY = 115;
 
         this.templateField = new TextFieldWidget(this.textRenderer, contentX, fieldY, templateW, 18,
-                Text.literal("Шаблон команды"));
+                Text.literal(Lang.tr("Шаблон команды")));
         this.templateField.setMaxLength(300);
         this.templateField.setPlaceholder(Text.literal(CommandTemplate.defaultTemplateFor(this.selectedType)));
         this.templateField.setText(this.currentTemplate());
@@ -179,7 +180,7 @@ public final class CommandSetupScreen extends Screen {
         if (withDuration) {
             int durX = contentX + templateW + 6;
             this.durationField = new TextFieldWidget(this.textRenderer, durX, fieldY, durW, 18,
-                    Text.literal("Срок по умолчанию"));
+                    Text.literal(Lang.tr("Срок по умолчанию")));
             this.durationField.setMaxLength(24);
             this.durationField.setPlaceholder(Text.literal(CommandTemplate.defaultDurationFor(this.selectedType)));
             String shownDuration = this.currentDuration();
@@ -194,7 +195,7 @@ public final class CommandSetupScreen extends Screen {
         }
 
         int refreshX = contentX + contentW - refreshW;
-        FlatButton refreshButton = new FlatButton(refreshX, fieldY, refreshW, 18, "Обновить", this::refresh);
+        FlatButton refreshButton = new FlatButton(refreshX, fieldY, refreshW, 18, Lang.tr("Обновить"), this::refresh);
         this.addDrawableChild(refreshButton);
 
         // ---- Две колонки: аргументы слева, режим {reason} справа ----
@@ -215,7 +216,7 @@ public final class CommandSetupScreen extends Screen {
             this.addDrawableChild(down);
         }
 
-        String[] addLabels = {"+ ник", "+ срок", "+ причина", "+ пункт"};
+        String[] addLabels = {Lang.tr("+ ник"), Lang.tr("+ срок"), Lang.tr("+ причина"), Lang.tr("+ пункт")};
         String[] addPlaceholders = {
                 CommandTemplate.PLACEHOLDER_NICK,
                 CommandTemplate.PLACEHOLDER_DURATION,
@@ -244,10 +245,10 @@ public final class CommandSetupScreen extends Screen {
         }
 
         // ---- Кнопки внизу ----
-        this.cancelButton = new FlatButton(contentX + contentW - 80, bottomY, 80, 18, "Отмена",
+        this.cancelButton = new FlatButton(contentX + contentW - 80, bottomY, 80, 18, Lang.tr("Отмена"),
                 () -> this.client.setScreen(this.parent));
         this.addDrawableChild(this.cancelButton);
-        this.saveButton = new FlatButton(contentX + contentW - 80 - 6 - 110, bottomY, 110, 18, "Сохранить",
+        this.saveButton = new FlatButton(contentX + contentW - 80 - 6 - 110, bottomY, 110, 18, Lang.tr("Сохранить"),
                 this::onSave).accent();
         this.addDrawableChild(this.saveButton);
     }
@@ -262,7 +263,7 @@ public final class CommandSetupScreen extends Screen {
     private void applyPreset(String template) {
         this.syncFromWidgets();
         this.setCurrentTemplate(template);
-        this.status = "Подставлена типовая команда";
+        this.status = Lang.tr("Подставлена типовая команда");
         this.statusColor = Colors.TEXT_DIM;
         this.clearAndInit();
     }
@@ -277,7 +278,7 @@ public final class CommandSetupScreen extends Screen {
         this.syncFromWidgets();
         String current = CommandTemplate.normalize(this.currentTemplate(), "");
         if (CommandTemplate.hasPlaceholder(current, placeholder)) {
-            this.status = "Такой аргумент уже есть";
+            this.status = Lang.tr("Такой аргумент уже есть");
             this.statusColor = Colors.TEXT_DIM;
             return;
         }
@@ -321,14 +322,14 @@ public final class CommandSetupScreen extends Screen {
             String value = CommandTemplate.normalize(tpl, CommandTemplate.defaultTemplateFor(type));
             if (value.isEmpty() || "/".equals(value)) {
                 this.selectedType = type;
-                this.status = "Пустой шаблон для «" + tabLabel(type) + "»";
+                this.status = Lang.tr("Пустой шаблон для «") + tabLabel(type) + "»";
                 this.statusColor = Colors.RED;
                 this.clearAndInit();
                 return;
             }
             if (!CommandTemplate.hasPlaceholder(value, CommandTemplate.PLACEHOLDER_NICK)) {
                 this.selectedType = type;
-                this.status = "В шаблоне «" + tabLabel(type) + "» нет {nick}";
+                this.status = Lang.tr("В шаблоне «") + tabLabel(type) + Lang.tr("» нет {nick}");
                 this.statusColor = Colors.RED;
                 this.clearAndInit();
                 return;
@@ -363,7 +364,7 @@ public final class CommandSetupScreen extends Screen {
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
-        context.fill(0, 0, this.width, this.height, Colors.SCREEN_BG);
+        Draw.screenBackground(context, this.width, this.height);
     }
 
     @Override
@@ -377,14 +378,14 @@ public final class CommandSetupScreen extends Screen {
         int contentW = Math.max(120, this.width - 2 * MARGIN);
 
         // Шапка
-        context.drawText(this.textRenderer, "Умная настройка команд", contentX, 10, Colors.TEXT, false);
+        context.drawText(this.textRenderer, Lang.tr("Умная настройка команд"), contentX, 10, Colors.TEXT, false);
         String profileName = this.profile == null ? "" : this.profile.profileName;
-        String rightTitle = "Профиль: " + profileName;
+        String rightTitle = Lang.tr("Профиль: ") + profileName;
         context.drawText(this.textRenderer, this.textRenderer.trimToWidth(rightTitle, contentW / 2),
                 this.width - MARGIN - this.textRenderer.getWidth(this.textRenderer.trimToWidth(rightTitle, contentW / 2)),
                 10, Colors.TEXT_DIM, false);
 
-        context.drawText(this.textRenderer, "Типовые команды — нажми, чтобы подставить:", contentX, 45,
+        context.drawText(this.textRenderer, Lang.tr("Типовые команды — нажми, чтобы подставить:"), contentX, 45,
                 Colors.TEXT_DIM, false);
 
         int refreshW = 84;
@@ -392,10 +393,10 @@ public final class CommandSetupScreen extends Screen {
         int durW = withDuration ? Math.max(70, Math.min(120, contentW / 5)) : 0;
         int gaps = withDuration ? 12 : 6;
         int templateW = Math.max(80, contentW - refreshW - gaps - durW);
-        context.drawText(this.textRenderer, this.textRenderer.trimToWidth("Шаблон команды:", templateW),
+        context.drawText(this.textRenderer, this.textRenderer.trimToWidth(Lang.tr("Шаблон команды:"), templateW),
                 contentX, 105, Colors.TEXT_DIM, false);
         if (withDuration) {
-            context.drawText(this.textRenderer, this.textRenderer.trimToWidth("Срок по умолч.:", durW),
+            context.drawText(this.textRenderer, this.textRenderer.trimToWidth(Lang.tr("Срок по умолч.:"), durW),
                     contentX + templateW + 6, 105, Colors.TEXT_DIM, false);
         }
 
@@ -403,9 +404,9 @@ public final class CommandSetupScreen extends Screen {
         int rightX = contentX + leftW + 14;
         int rightW = Math.max(90, contentW - leftW - 14);
 
-        context.drawText(this.textRenderer, "Порядок аргументов (↑ / ↓ — переместить):",
+        context.drawText(this.textRenderer, Lang.tr("Порядок аргументов (↑ / ↓ — переместить):"),
                 contentX, 138, Colors.TEXT_DIM, false);
-        context.drawText(this.textRenderer, "Что подставлять вместо {reason}:",
+        context.drawText(this.textRenderer, Lang.tr("Что подставлять вместо {reason}:"),
                 rightX, 138, Colors.TEXT_DIM, false);
 
         String templateSource = this.currentTemplate();
@@ -418,25 +419,25 @@ public final class CommandSetupScreen extends Screen {
             int rowY = 148 + i * 15;
             String arg = args.get(i);
             String hint = switch (arg.toLowerCase(Locale.ROOT)) {
-                case "{nick}", "{player}" -> "ник";
-                case "{duration}", "{time}" -> "срок";
-                case "{reason}" -> "причина/пункт";
-                case "{rule}" -> "пункт правил";
-                case "{type}" -> "тип наказания";
-                case "{punishment}" -> "название наказания";
-                default -> "текст";
+                case "{nick}", "{player}" -> Lang.tr("ник");
+                case "{duration}", "{time}" -> Lang.tr("срок");
+                case "{reason}" -> Lang.tr("причина/пункт");
+                case "{rule}" -> Lang.tr("пункт правил");
+                case "{type}" -> Lang.tr("тип наказания");
+                case "{punishment}" -> Lang.tr("название наказания");
+                default -> Lang.tr("текст");
             };
             String label = (i + 1) + ". " + arg + "  — " + hint;
             context.drawText(this.textRenderer, this.textRenderer.trimToWidth(label, leftW - 44),
                     contentX, rowY + 3, Colors.TEXT, false);
         }
         if (args.isEmpty()) {
-            context.drawText(this.textRenderer, "Аргументов нет — добавь кнопками ниже", contentX, 148 + 3,
+            context.drawText(this.textRenderer, Lang.tr("Аргументов нет — добавь кнопками ниже"), contentX, 148 + 3,
                     Colors.TEXT_DISABLED, false);
         }
         String addLabel = args.size() > 6
-                ? "Добавить аргумент (показаны первые 6 из " + args.size() + "):"
-                : "Добавить аргумент:";
+                ? Lang.tr("Добавить аргумент (показаны первые 6 из ") + args.size() + "):"
+                : Lang.tr("Добавить аргумент:");
         context.drawText(this.textRenderer, this.textRenderer.trimToWidth(addLabel, leftW),
                 contentX, 240, Colors.TEXT_DIM, false);
 
@@ -445,7 +446,7 @@ public final class CommandSetupScreen extends Screen {
         if (!modeKey.equals(this.modeCacheKey)) {
             this.modeCacheKey = modeKey;
             this.modeCache = this.textRenderer.wrapLines(
-                    Text.literal("Сейчас: {reason} → " + mode.expand("2.1", "Оскорбление игроков")), rightW);
+                    Text.literal(Lang.tr("Сейчас: {reason} → ") + mode.expand("2.1", Lang.tr("Оскорбление игроков"))), rightW);
         }
         List<OrderedText> modeLines = this.modeCache;
         int my = 148 + 4 * 17 + 3;
@@ -457,12 +458,12 @@ public final class CommandSetupScreen extends Screen {
         int bottomY = this.height - MARGIN - 18;
         int maxLines = (bottomY - 4 - 282) / 10;
         if (maxLines >= 1) {
-            context.drawText(this.textRenderer, "Предпросмотр команды:", contentX, 272, Colors.TEXT_DIM, false);
+            context.drawText(this.textRenderer, Lang.tr("Предпросмотр команды:"), contentX, 272, Colors.TEXT_DIM, false);
             String tpl = CommandTemplate.normalize(templateSource, "");
             String previewKey = tpl + "|" + mode.key() + "|" + this.selectedType + "|" + contentW;
             if (!previewKey.equals(this.previewCacheKey)) {
                 this.previewCacheKey = previewKey;
-                String preview = tpl.isEmpty() ? "(пустой шаблон)"
+                String preview = tpl.isEmpty() ? Lang.tr("(пустой шаблон)")
                         : CommandTemplate.preview(tpl, mode, this.selectedType);
                 this.previewCache = this.textRenderer.wrapLines(Text.literal(preview), contentW);
             }

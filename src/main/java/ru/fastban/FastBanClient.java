@@ -1,4 +1,5 @@
 package ru.fastban;
+import ru.fastban.i18n.Lang;
 
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
@@ -7,8 +8,10 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.network.ServerInfo;
 import net.minecraft.client.option.KeyBinding;
@@ -29,6 +32,7 @@ import ru.fastban.config.ServerProfile;
 import ru.fastban.groq.AiTurn;
 import ru.fastban.groq.AskResult;
 import ru.fastban.groq.GroqClient;
+import ru.fastban.groq.LlmOutcome;
 import ru.fastban.ui.ChatProfileDropdown;
 import ru.fastban.ui.ConfirmPunishScreen;
 import ru.fastban.ui.FastBanScreen;
@@ -65,6 +69,8 @@ public final class FastBanClient implements ClientModInitializer {
     private final Map<String, PendingPunishment> pendingPunishments = new ConcurrentHashMap<>();
     /** Последний рабочий ключ провайдера: с него начинается следующая попытка. */
     private final Map<String, String> preferredKeys = new ConcurrentHashMap<>();
+    /** Сообщения, проверка которых сейчас выполняется (для индикатора «думает…»). */
+    private final java.util.Set<String> pendingChecks = ConcurrentHashMap.newKeySet();
 
     public static FastBanClient getInstance() {
         return instance;
@@ -74,10 +80,12 @@ public final class FastBanClient implements ClientModInitializer {
     public void onInitializeClient() {
         instance = this;
         this.configManager = new ConfigManager(FabricLoader.getInstance().getConfigDir());
+        ru.fastban.ui.Colors.apply(this.configManager.getConfig().theme);
         this.groqClient = new GroqClient();
         this.chatHistory = new ChatHistory();
         this.clickHandler = new ChatClickHandler();
         this.chatDropdown = new ChatProfileDropdown();
+        HudRenderCallback.EVENT.register((drawContext, tickCounter) -> this.renderPendingHud(drawContext));
 
         // Чат сервера (подписанные сообщения с ником отправителя).
         ClientReceiveMessageEvents.CHAT.register((message, signedMessage, sender, params, receptionTimestamp) -> {
@@ -107,9 +115,9 @@ public final class FastBanClient implements ClientModInitializer {
                                     client.execute(() -> client.setScreen(new FastBanScreen(null, true)));
                                     return 1;
                                 })
-                                .then(ClientCommandManager.argument("вопрос", StringArgumentType.greedyString())
+                                .then(ClientCommandManager.argument(Lang.tr("вопрос"), StringArgumentType.greedyString())
                                         .executes(context -> {
-                                            String question = StringArgumentType.getString(context, "вопрос");
+                                            String question = StringArgumentType.getString(context, Lang.tr("вопрос"));
                                             MinecraftClient client = MinecraftClient.getInstance();
                                             client.execute(() -> client.setScreen(new FastBanScreen(null, question)));
                                             return 1;
@@ -143,13 +151,37 @@ public final class FastBanClient implements ClientModInitializer {
             String address = info != null && info.address != null ? info.address : null;
             if (!Objects.equals(address, this.lastServerAddress)) {
                 this.lastServerAddress = address;
-                if (address != null) {
-                    this.configManager.autoSwitchForServer(address);
+                FastBanConfig settings = this.configManager.getConfig();
+                if (address != null && settings.autoSwitchProfile) {
+                    String before = settings.activeProfile;
+                    this.configManager.autoSwitchForServer(address, connectionHostPort(client));
+                    String after = settings.activeProfile;
+                    if (settings.notifyProfileSwitch && after != null && !after.isBlank() && !after.equals(before)) {
+                        ChatOutput.sendNotice(this, Lang.tr("Профиль «") + after + Lang.tr("» — по адресу сервера"),
+                                ru.fastban.ui.Colors.TEXT_DIM);
+                    }
                 }
             }
         } catch (Throwable ignored) {
             // Ошибка фонового тика не должна ронять игру.
         }
+    }
+
+    /** Реальный адрес подключения (IP:порт), если он известен — для автоподбора профиля. */
+    private static String connectionHostPort(MinecraftClient client) {
+        try {
+            if (client.getNetworkHandler() == null || client.getNetworkHandler().getConnection() == null) {
+                return null;
+            }
+            java.net.SocketAddress socketAddress = client.getNetworkHandler().getConnection().getAddress();
+            if (socketAddress instanceof java.net.InetSocketAddress inet) {
+                String host = inet.getAddress() != null
+                        ? inet.getAddress().getHostAddress() : inet.getHostString();
+                return host == null ? null : host + ":" + inet.getPort();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     public ConfigManager getConfigManager() {
@@ -191,23 +223,58 @@ public final class FastBanClient implements ClientModInitializer {
         FastBanConfig config = this.configManager.getConfig();
         ServerProfile profile = this.configManager.getActiveProfile();
         if (profile == null) {
-            this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                    .append(Text.literal("Профиль сервера не выбран. Открой меню (Right Shift).").formatted(Formatting.RED)));
+            ChatOutput.sendNotice(this, Lang.tr("Профиль сервера не выбран. Открой меню (Right Shift)."),
+                    ru.fastban.ui.Colors.RED);
             return;
         }
 
         List<Attempt> chain = this.failoverChain(config);
         if (chain.isEmpty()) {
-            this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                    .append(Text.literal("Не задан API-ключ (Right Shift → «API ключ»).").formatted(Formatting.RED)));
+            ChatOutput.sendNotice(this, Lang.tr("Не задан API-ключ (Right Shift → «API ключ»)."),
+                    ru.fastban.ui.Colors.RED);
             return;
         }
 
         // Снимок профиля и выбранной модели: фоновые попытки не читают живые поля конфига.
+        String pendingKey = targetLine == null ? "" : targetLine;
+        if (!this.pendingChecks.add(pendingKey)) {
+            return; // эта же строка уже проверяется — не дублируем запрос
+        }
+        ChatOutput.sendNotice(this, Lang.tr("Думает…"), ru.fastban.ui.Colors.ACCENT);
         ServerProfile snapshot = profile.copy();
         ModelChoice choice = ModelChoice.of(config);
-        List<ChatEntry> context = this.chatHistory.snapshotFor(targetLine);
-        this.analyzeChain(snapshot, targetLine, context, choice, chain, 0, senderHint);
+        List<ChatEntry> context = this.chatHistory.snapshotFor(targetLine, config.maxContextMessages);
+        long startedNanos = System.nanoTime();
+        this.analyzeChain(snapshot, targetLine, context, choice, chain, 0, senderHint, pendingKey, config,
+                startedNanos);
+    }
+
+    /** Индикатор «думает…» в правом верхнем углу, пока идёт проверка или вопрос. */
+    private void renderPendingHud(DrawContext context) {
+        try {
+            boolean askPending = this.askSession != null && this.askSession.isPending();
+            if (this.pendingChecks.isEmpty() && !askPending) {
+                return;
+            }
+            MinecraftClient client = MinecraftClient.getInstance();
+            if (client == null || client.player == null || client.textRenderer == null) {
+                return;
+            }
+            int dots = (int) ((System.currentTimeMillis() / 350L) % 4L);
+            String text = Lang.tr("FastBan · думает") + ".".repeat(dots);
+            if (this.pendingChecks.size() > 1) {
+                text += " · " + this.pendingChecks.size();
+            }
+            int screenWidth = client.getWindow().getScaledWidth();
+            int textWidth = client.textRenderer.getWidth(text);
+            int x = Math.max(6, screenWidth - textWidth - 18);
+            int y = 8;
+            ru.fastban.ui.Draw.panel(context, x - 6, y - 3, textWidth + 12, 14,
+                    ru.fastban.ui.Colors.PANEL_BG, ru.fastban.ui.Colors.ACCENT);
+            context.drawText(client.textRenderer, text, x, y, ru.fastban.ui.Colors.TEXT, false);
+        } catch (Throwable ignored) {
+            // Ошибка отрисовки индикатора не должна ронять игру.
+        }
     }
 
     private record Attempt(LlmProvider provider, String key) {
@@ -254,8 +321,8 @@ public final class FastBanClient implements ClientModInitializer {
             PendingPunishment pending = this.pendingPunishments.remove(token);
             MinecraftClient client = MinecraftClient.getInstance();
             if (pending == null) {
-                this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                        .append(Text.literal("Это наказание уже неактуально — проверь сообщение заново.").formatted(Formatting.RED)));
+                ChatOutput.sendNotice(this, Lang.tr("Это наказание уже неактуально — проверь сообщение заново."),
+                        ru.fastban.ui.Colors.RED);
                 return;
             }
             Screen parent = client.currentScreen;
@@ -267,15 +334,14 @@ public final class FastBanClient implements ClientModInitializer {
     public void executePunishmentCommand(String command) {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client.player == null) {
-            this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                    .append(Text.literal("Нельзя отправить команду: игрок не в мире.").formatted(Formatting.RED)));
+            ChatOutput.sendNotice(this, Lang.tr("Нельзя отправить команду: игрок не в мире."),
+                    ru.fastban.ui.Colors.RED);
             return;
         }
         String bare = ChatOutput.bareCommand(command);
         if (!bare.isEmpty()) {
             client.player.networkHandler.sendChatCommand(bare);
-            this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                    .append(Text.literal("Команда отправлена: /" + bare).formatted(Formatting.GRAY)));
+            ChatOutput.sendNotice(this, Lang.tr("Команда отправлена: /") + bare, ru.fastban.ui.Colors.TEXT_DIM);
         }
     }
 
@@ -285,7 +351,7 @@ public final class FastBanClient implements ClientModInitializer {
      */
     private List<Attempt> failoverChain(FastBanConfig config) {
         LlmProvider current = LlmProvider.fromId(config.provider);
-        List<Attempt> chain = new ArrayList<>(12);
+        List<Attempt> chain = new ArrayList<>(16);
         if (!current.needsKey()) {
             chain.add(new Attempt(current, ""));
         } else {
@@ -334,67 +400,76 @@ public final class FastBanClient implements ClientModInitializer {
 
     /** Проверка сообщения по цепочке попыток: отказ одного ключа или провайдера тихо переводит на следующий. */
     private void analyzeChain(ServerProfile profile, String targetLine, List<ChatEntry> context,
-                              ModelChoice choice, List<Attempt> chain, int index, String senderHint) {
+                              ModelChoice choice, List<Attempt> chain, int index, String senderHint,
+                              String pendingKey, FastBanConfig settings, long startedNanos) {
         MinecraftClient client = MinecraftClient.getInstance();
         if (client == null) {
+            this.pendingChecks.remove(pendingKey);
             return;
         }
         Attempt attempt = chain.get(index);
         LlmProvider provider = attempt.provider();
         this.groqClient.analyze(profile, targetLine, context, attempt.key(),
-                        choice.modelFor(provider), choice.fallbackFor(provider), provider)
-                .whenComplete((result, error) -> client.execute(() -> {
+                        choice.modelFor(provider), choice.fallbackFor(provider), provider, settings)
+                .whenComplete((outcome, error) -> client.execute(() -> {
                     try {
                         if (error != null) {
                             if (index + 1 < chain.size()) {
-                                this.analyzeChain(profile, targetLine, context, choice, chain, index + 1, senderHint);
+                                this.analyzeChain(profile, targetLine, context, choice, chain, index + 1,
+                                        senderHint, pendingKey, settings, startedNanos);
                                 return;
                             }
-                            this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                                    .append(Text.literal("Ошибка: " + rootMessage(error)).formatted(Formatting.RED)));
+                            this.pendingChecks.remove(pendingKey);
+                            ChatOutput.sendNotice(this, Lang.tr("Ошибка: ") + rootMessage(error), ru.fastban.ui.Colors.RED);
                             return;
                         }
+                        this.pendingChecks.remove(pendingKey);
                         this.rememberWorkingKey(attempt);
-                        ChatOutput.sendResult(this, profile, targetLine, senderHint, result);
+                        long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+                        ChatOutput.sendResult(this, profile, targetLine, senderHint, outcome.value(),
+                                this.configManager.getConfig(), outcome.caption(elapsedMs));
                     } catch (Throwable t) {
-                        this.addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                                .append(Text.literal("Не удалось показать результат: " + t.getClass().getSimpleName()).formatted(Formatting.RED)));
+                        this.pendingChecks.remove(pendingKey);
+                        ChatOutput.sendNotice(this, Lang.tr("Не удалось показать результат: ") + t.getClass().getSimpleName(),
+                                ru.fastban.ui.Colors.RED);
                     }
                 }));
     }
 
     /** Вопрос по правилам по той же цепочке с тихим переключением ключей и провайдеров. */
-    public CompletableFuture<AskResult> askWithFailover(ServerProfile profile, List<AiTurn> history, String question,
-                                                        FastBanConfig config) {
+    public CompletableFuture<LlmOutcome<AskResult>> askWithFailover(ServerProfile profile, List<AiTurn> history,
+                                                                    String question, FastBanConfig config) {
         List<Attempt> chain = this.failoverChain(config);
         if (chain.isEmpty()) {
             return CompletableFuture.failedFuture(new IllegalStateException(
-                    "Не задан API-ключ (Right Shift → «API ключ»)."));
+                    Lang.tr("Не задан API-ключ (Right Shift → «API ключ»).")));
         }
         ServerProfile snapshot = profile == null ? null : profile.copy();
         ModelChoice choice = ModelChoice.of(config);
-        return this.askAttempt(snapshot, history, question, choice, chain, 0);
+        return this.askAttempt(snapshot, history, question, choice, chain, 0, config);
     }
 
-    private CompletableFuture<AskResult> askAttempt(ServerProfile profile, List<AiTurn> history, String question,
-                                                    ModelChoice choice, List<Attempt> chain, int index) {
+    private CompletableFuture<LlmOutcome<AskResult>> askAttempt(ServerProfile profile, List<AiTurn> history,
+                                                                String question, ModelChoice choice,
+                                                                List<Attempt> chain, int index,
+                                                                FastBanConfig settings) {
         Attempt attempt = chain.get(index);
         LlmProvider provider = attempt.provider();
-        CompletableFuture<AskResult> future = this.groqClient.ask(profile, history, question,
-                attempt.key(), choice.modelFor(provider), choice.fallbackFor(provider), provider);
+        CompletableFuture<LlmOutcome<AskResult>> future = this.groqClient.ask(profile, history, question,
+                attempt.key(), choice.modelFor(provider), choice.fallbackFor(provider), provider, settings);
         if (index + 1 >= chain.size()) {
-            return future.whenComplete((result, error) -> {
+            return future.whenComplete((outcome, error) -> {
                 if (error == null) {
                     this.rememberWorkingKey(attempt);
                 }
             });
         }
-        return future.handle((result, error) -> {
+        return future.handle((outcome, error) -> {
             if (error == null) {
                 this.rememberWorkingKey(attempt);
-                return CompletableFuture.completedFuture(result);
+                return CompletableFuture.completedFuture(outcome);
             }
-            return this.askAttempt(profile, history, question, choice, chain, index + 1);
+            return this.askAttempt(profile, history, question, choice, chain, index + 1, settings);
         }).thenCompose(inner -> inner);
     }
 

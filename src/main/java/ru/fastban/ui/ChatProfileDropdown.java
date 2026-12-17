@@ -1,4 +1,5 @@
 package ru.fastban.ui;
+import ru.fastban.i18n.Lang;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
@@ -55,8 +56,8 @@ public final class ChatProfileDropdown {
             for (ServerProfile profile : profiles) {
                 built.add(new Entry("profile", profile.profileName, profile, Colors.TEXT));
             }
-            built.add(new Entry("add", "+ Добавить профиль", null, Colors.GREEN));
-            built.add(new Entry("ask", "Вопрос по правилам", null, Colors.ACCENT));
+            built.add(new Entry("add", Lang.tr("+ Добавить профиль"), null, Colors.GREEN));
+            built.add(new Entry("ask", Lang.tr("Вопрос по правилам"), null, Colors.ACCENT));
             this.cachedEntries = built;
             this.cachedRevision = revision;
         }
@@ -72,7 +73,7 @@ public final class ChatProfileDropdown {
         ConfigManager manager = mod.getConfigManager();
         ServerProfile active = manager.getActiveProfile();
         String activeName = active == null || active.profileName == null || active.profileName.isBlank()
-                ? "нет профиля" : active.profileName;
+                ? Lang.tr("нет профиля") : active.profileName;
 
         String header = "FastBan · " + activeName + (this.open ? " ▲" : " ▼");
         int maxHeader = Math.max(120, Math.min(260, screenWidth - 12));
@@ -123,7 +124,8 @@ public final class ChatProfileDropdown {
             int rowY = this.panelY + 2 + row * ROW_HEIGHT;
             boolean hover = mouseInside && mouseY >= rowY && mouseY < rowY + ROW_HEIGHT;
             if (hover) {
-                context.fill(this.panelX + 2, rowY, this.panelX + this.panelWidth - 2, rowY + ROW_HEIGHT, 0xFF232A35);
+                context.fill(this.panelX + 2, rowY, this.panelX + this.panelWidth - 2, rowY + ROW_HEIGHT,
+                        Colors.opaque(Colors.mix(Colors.opaque(Colors.PANEL_BG), Colors.TEXT, 0.08f)));
             }
             boolean isActive = entry.kind().equals("profile") && entry.profile() == active;
             String prefix = entry.kind().equals("profile") ? (isActive ? "● " : "○ ") : "  ";
@@ -136,7 +138,7 @@ public final class ChatProfileDropdown {
             int trackX = this.panelX + this.panelWidth - 4;
             int trackY = this.panelY + 3;
             int trackHeight = panelHeight - 6;
-            context.fill(trackX, trackY, trackX + 2, trackY + trackHeight, 0xFF2A303B);
+            context.fill(trackX, trackY, trackX + 2, trackY + trackHeight, Colors.BORDER);
             int thumbHeight = Math.max(8, trackHeight * this.visibleRows / this.totalRows);
             int thumbMaxScroll = Math.max(1, this.totalRows - this.visibleRows);
             int thumbY = trackY + (trackHeight - thumbHeight) * this.scroll / thumbMaxScroll;
@@ -209,8 +211,8 @@ public final class ChatProfileDropdown {
         this.scroll = 0;
         if ("profile".equals(entry.kind())) {
             manager.setActiveProfile(entry.profile().profileName);
-            FastBanClient.getInstance().addLocalMessage(Text.literal("[FastBan] ").formatted(Formatting.AQUA)
-                    .append(Text.literal("Активный профиль: " + entry.profile().profileName).formatted(Formatting.GRAY)));
+            ru.fastban.chat.ChatOutput.sendNotice(FastBanClient.getInstance(), Lang.tr("Активный профиль: ") + entry.profile().profileName,
+                    Colors.TEXT_DIM);
         } else if ("add".equals(entry.kind())) {
             ServerProfile created = manager.createProfile();
             manager.setActiveProfile(created.profileName);

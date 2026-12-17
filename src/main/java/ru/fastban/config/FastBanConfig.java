@@ -10,20 +10,46 @@ import java.util.Set;
 
 /** Глобальные настройки мода: config/fastban/config.json */
 public final class FastBanConfig {
-    public static final String DEFAULT_MODEL = "openai/gpt-oss-120b";
-    public static final String DEFAULT_FALLBACK_MODEL = "openai/gpt-oss-20b";
-    public static final List<String> LEGACY_MODELS = List.of("llama-3.3-70b-versatile", "llama-3.1-8b-instant");
+    public static final String DEFAULT_MODEL = "DeepSeek-V4.1-Flash-1017";
+    public static final String DEFAULT_FALLBACK_MODEL = "gpt-oss-120b";
+    public static final List<String> LEGACY_MODELS = List.of(
+            "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai-fast",
+            "mistral-small-latest", "open-mistral-nemo");
 
     public String apiKey = "";
     public String model = DEFAULT_MODEL;
     public String fallbackModel = DEFAULT_FALLBACK_MODEL;
     public String activeProfile = "";
     /** id активного провайдера (см. LlmProvider). */
-    public String provider = "pollinations";
+    /** Провайдер по умолчанию (пустое значение при загрузке нормализуется в OVH AI). */
+    public String provider = "";
     /** Первый ключ провайдера. Оставлено для совместимости со старыми конфигами. */
     public Map<String, String> providerKeys = new HashMap<>();
     /** Все ключи провайдера по порядку: id провайдера -> список ключей. */
     public Map<String, List<String>> providerKeyPools = new HashMap<>();
+
+    // ---- Общие настройки (окно «Настройки») ----
+    /** Тема интерфейса: цвета и градиент. */
+    public ThemeConfig theme = new ThemeConfig();
+    /** Модификатор проверки сообщения: shift | ctrl | alt | none. */
+    public String checkModifier = CheckTrigger.MOD_SHIFT;
+    /** Дополнительная привязка: "" | "key:<GLFW-код>" | "mouse:<кнопка>". */
+    public String checkKey = "";
+    /** Проверка сообщения двойным кликом ЛКМ (в дополнение к сочетанию). */
+    public boolean checkDoubleClick = true;
+    public boolean autoSwitchProfile = true;
+    public boolean notifyProfileSwitch = true;
+    public boolean showTriggersInChat = true;
+    public boolean showExplainInChat = true;
+    public boolean showCommandInChat = true;
+    /** Если сообщение нарушает несколько пунктов — писать их вместе (3.1+3.2) и учитывать все. */
+    public boolean combineMultiRules = true;
+    /** При нескольких нарушениях складывать сроки наказаний (4h + 4h = 8h). */
+    public boolean sumViolationDurations = true;
+    /** При нескольких нарушениях брать самый строгий тип (бан строже мута и т. п.). */
+    public boolean strictestViolationType = true;
+    /** Сколько предыдущих сообщений чата отправлять в контекст (0–8). */
+    public int maxContextMessages = 8;
 
     /** Убирает пробелы, переносы строк, BOM, маску и невидимые символы из ключа. */
     public static String sanitizeKey(String raw) {

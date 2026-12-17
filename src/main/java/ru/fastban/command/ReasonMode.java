@@ -1,6 +1,7 @@
 package ru.fastban.command;
 
 import java.util.Locale;
+import ru.fastban.i18n.Lang;
 
 /**
  * Режим подстановки плейсхолдера {reason} в команду наказания:
@@ -27,11 +28,11 @@ public enum ReasonMode {
     }
 
     public String label() {
-        return this.label;
+        return Lang.tr(this.label);
     }
 
     public String example() {
-        return this.example;
+        return Lang.tr(this.example);
     }
 
     public static ReasonMode fromKey(String value) {

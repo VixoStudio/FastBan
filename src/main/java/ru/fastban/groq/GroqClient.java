@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Асинхронный клиент Groq API (OpenAI-совместимый chat/completions).
@@ -38,8 +39,10 @@ public final class GroqClient {
             .build();
     private final Gson gson = new Gson();
 
-    public CompletableFuture<GroqResult> analyze(ServerProfile profile, String targetLine, List<ChatEntry> context,
-                                                 String apiKey, String model, String fallbackModel, LlmProvider provider) {
+    public CompletableFuture<LlmOutcome<GroqResult>> analyze(ServerProfile profile, String targetLine,
+                                                              List<ChatEntry> context,
+                                                              String apiKey, String model, String fallbackModel,
+                                                              LlmProvider provider, FastBanConfig settings) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
         String systemPrompt = buildSystemPromptCached(profile, p);
         String userPrompt = buildUserPrompt(targetLine, context);
@@ -48,7 +51,11 @@ public final class GroqClient {
         List<String> candidates = candidates(primary, fallback, p);
 
         return this.requestParsed(apiKey, candidates, systemPrompt, userPrompt,
-                0.1, 800, p, GroqClient::parseResult);
+                0.1, 800, p, GroqClient::parseResult)
+                .thenApply(outcome -> new LlmOutcome<>(
+                        RuleMatcher.applyAnalysis(outcome.value(), profile, targetLine,
+                                RuleMatcher.Options.from(settings)),
+                        outcome.provider(), outcome.model()));
     }
 
     /**
@@ -56,8 +63,9 @@ public final class GroqClient {
      * Модель сама решает, нужен ли уточняющий вопрос (например, «какие именно читы?»),
      * и только потом оценивает срок и пункт правил.
      */
-    public CompletableFuture<AskResult> ask(ServerProfile profile, List<AiTurn> history, String question,
-                                            String apiKey, String model, String fallbackModel, LlmProvider provider) {
+    public CompletableFuture<LlmOutcome<AskResult>> ask(ServerProfile profile, List<AiTurn> history, String question,
+                                                        String apiKey, String model, String fallbackModel,
+                                                        LlmProvider provider, FastBanConfig settings) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
         String systemPrompt = buildAskSystemPromptCached(profile, p);
         String userPrompt = buildAskUserPrompt(history, question);
@@ -66,7 +74,11 @@ public final class GroqClient {
         List<String> candidates = candidates(primary, fallback, p);
 
         return this.requestParsed(apiKey, candidates, systemPrompt, userPrompt,
-                0.2, 900, p, GroqClient::parseAskResult);
+                0.2, 900, p, GroqClient::parseAskResult)
+                .thenApply(outcome -> new LlmOutcome<>(
+                        RuleMatcher.applyAsk(outcome.value(), profile, history, question,
+                                RuleMatcher.Options.from(settings)),
+                        outcome.provider(), outcome.model()));
     }
 
     /**
@@ -76,6 +88,10 @@ public final class GroqClient {
      * переходя к рабочей бесплатной без отказа всего провайдера.
      */
     private static List<String> candidates(String primary, String fallback, LlmProvider p) {
+        if (p == LlmProvider.AIHORDE) {
+            String only = primary == null || primary.isBlank() ? p.defaultModel : primary.trim();
+            return List.of(only);
+        }
         List<String> out = new ArrayList<>();
         for (String value : new String[]{primary, fallback, p.defaultModel, p.defaultFallbackModel}) {
             if (value == null || value.isBlank()) {
@@ -97,22 +113,28 @@ public final class GroqClient {
     }
 
     /** Перебирает модели одного провайдера, пока одна не ответит валидным JSON. */
-    private <T> CompletableFuture<T> requestParsed(String apiKey, List<String> candidates, String systemPrompt,
-                                                   String userPrompt, double temperature, int maxTokens,
-                                                   LlmProvider p, java.util.function.Function<String, T> parser) {
+    private <T> CompletableFuture<LlmOutcome<T>> requestParsed(String apiKey, List<String> candidates,
+                                                                String systemPrompt, String userPrompt,
+                                                                double temperature, int maxTokens, LlmProvider p,
+                                                                java.util.function.Function<String, T> parser) {
         return this.requestCandidate(apiKey, candidates, 0, systemPrompt, userPrompt, temperature, maxTokens, p, parser);
     }
 
-    private <T> CompletableFuture<T> requestCandidate(String apiKey, List<String> candidates, int index,
-                                                      String systemPrompt, String userPrompt, double temperature,
-                                                      int maxTokens, LlmProvider p,
-                                                      java.util.function.Function<String, T> parser) {
+    private <T> CompletableFuture<LlmOutcome<T>> requestCandidate(String apiKey, List<String> candidates, int index,
+                                                                  String systemPrompt, String userPrompt,
+                                                                  double temperature, int maxTokens, LlmProvider p,
+                                                                  java.util.function.Function<String, T> parser) {
         if (index >= candidates.size()) {
             return CompletableFuture.failedFuture(new IllegalStateException("Нет доступных моделей у " + p.label));
         }
         String model = candidates.get(index);
         return this.requestJson(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens, p)
-                .thenApply(parser)
+                .thenApply(completion -> {
+                    T parsed = parser.apply(completion.content());
+                    String actualModel = completion.model() == null || completion.model().isBlank()
+                            ? model : completion.model();
+                    return new LlmOutcome<>(parsed, p, actualModel);
+                })
                 .handle((result, error) -> {
                     if (error == null) {
                         return CompletableFuture.completedFuture(result);
@@ -121,7 +143,7 @@ public final class GroqClient {
                         return this.requestCandidate(apiKey, candidates, index + 1, systemPrompt, userPrompt,
                                 temperature, maxTokens, p, parser);
                     }
-                    return CompletableFuture.<T>failedFuture(unwrap(error));
+                    return CompletableFuture.<LlmOutcome<T>>failedFuture(unwrap(error));
                 })
                 .thenCompose(future -> future);
     }
@@ -130,14 +152,14 @@ public final class GroqClient {
      * Строгий JSON-режим с автопереключателем: если модель не приняла response_format=json_object
      * или max_tokens (400 с упоминанием поля), повторяем тот же запрос без этого поля.
      */
-    private CompletableFuture<String> requestJson(String apiKey, String model, String systemPrompt, String userPrompt,
-                                                  double temperature, int maxTokens, LlmProvider provider) {
+    private CompletableFuture<Completion> requestJson(String apiKey, String model, String systemPrompt, String userPrompt,
+                                                      double temperature, int maxTokens, LlmProvider provider) {
         return this.requestJson(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens, provider, true, true);
     }
 
-    private CompletableFuture<String> requestJson(String apiKey, String model, String systemPrompt, String userPrompt,
-                                                  double temperature, int maxTokens, LlmProvider provider,
-                                                  boolean jsonMode, boolean includeMaxTokens) {
+    private CompletableFuture<Completion> requestJson(String apiKey, String model, String systemPrompt,
+                                                      String userPrompt, double temperature, int maxTokens,
+                                                      LlmProvider provider, boolean jsonMode, boolean includeMaxTokens) {
         return this.requestCompletion(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens,
                         jsonMode, includeMaxTokens, provider)
                 .handle((content, error) -> {
@@ -151,7 +173,7 @@ public final class GroqClient {
                             return this.requestJson(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens,
                                     provider, jsonMode, false);
                         }
-                        if (provider != LlmProvider.POLLINATIONS
+                        if (provider != LlmProvider.AIHORDE
                                 && (message.contains("response_format") || message.contains("json"))) {
                             // Модель не поддерживает JSON-режим — повторяем без него.
                             return this.requestJson(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens,
@@ -171,7 +193,7 @@ public final class GroqClient {
                         return this.requestCompletion(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens,
                                 jsonMode, includeMaxTokens, provider);
                     }
-                    return CompletableFuture.<String>failedFuture(cause);
+                    return CompletableFuture.<Completion>failedFuture(cause);
                 })
                 .thenCompose(future -> future);
     }
@@ -180,11 +202,23 @@ public final class GroqClient {
     public CompletableFuture<KeyTestResult> testKey(String apiKey, String model, LlmProvider provider) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
         long start = System.nanoTime();
+        String key = cleanKey(apiKey);
+        if (p == LlmProvider.LLM7) {
+            // У LLM7 нет быстрого каталога /models: проверяем живым мини-запросом.
+            return this.probeModel(key, p.defaultModel, p).thenApply(probeCode -> {
+                long ms = (System.nanoTime() - start) / 1_000_000L;
+                if (probeCode == 200) {
+                    return new KeyTestResult(true, 200, ms,
+                            "Сервис доступен · " + ms + " мс", false, List.of(p.defaultModel));
+                }
+                return new KeyTestResult(false, probeCode, ms,
+                        describeHttpError(probeCode, p) + " · " + ms + " мс", false);
+            });
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(p.modelsUrl))
                 .timeout(Duration.ofSeconds(20))
                 .header("Accept", "application/json")
                 .GET();
-        String key = cleanKey(apiKey);
         if (!key.isEmpty()) {
             if (p == LlmProvider.GEMINI) {
                 // Нативный каталог Google понимает только свой заголовок (не Bearer).
@@ -247,6 +281,20 @@ public final class GroqClient {
      */
     public CompletableFuture<Integer> probeModel(String apiKey, String model, LlmProvider provider) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
+        if (p == LlmProvider.AIHORDE) {
+            try {
+                HttpRequest ping = HttpRequest.newBuilder(URI.create(p.modelsUrl))
+                        .timeout(Duration.ofSeconds(15))
+                        .header("Accept", "application/json")
+                        .header("apikey", "0000000000")
+                        .header("Client-Agent", "FastBan:1.1.0:local")
+                        .GET().build();
+                return this.http.sendAsync(ping, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                        .handle((response, error) -> error != null ? -1 : response.statusCode());
+            } catch (Exception e) {
+                return CompletableFuture.completedFuture(-1);
+            }
+        }
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("temperature", 0);
@@ -287,9 +335,17 @@ public final class GroqClient {
      *  затем модели списка — возвращает первую, ответившую 200. */
     public CompletableFuture<String> probeFirstWorking(String apiKey, List<String> models, LlmProvider provider) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
+        if (p == LlmProvider.AIHORDE || p == LlmProvider.LLM7) {
+            // AI Horde идёт через очередь, у LLM7 каталог недоступен: не тратим время на пробы.
+            return CompletableFuture.completedFuture(p.defaultModel);
+        }
         List<String> candidates = new ArrayList<>();
         if (p.defaultModel != null && !p.defaultModel.isBlank()) {
             candidates.add(p.defaultModel);
+        }
+        if (p.defaultFallbackModel != null && !p.defaultFallbackModel.isBlank()
+                && !candidates.contains(p.defaultFallbackModel)) {
+            candidates.add(p.defaultFallbackModel);
         }
         if (models != null) {
             for (String m : models) {
@@ -326,15 +382,20 @@ public final class GroqClient {
         };
     }
 
-    /** ID текстовых моделей из ответа GET /models провайдера (форматы Groq/SiliconFlow/GLM и массив Pollinations). */
+    /** ID текстовых моделей из ответа GET /models провайдера (форматы data/models и корневой массив с name). */
     static List<String> extractTextModels(String body, LlmProvider provider) {
         try {
             JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
             JsonArray items;
             if (parsed.isJsonObject()) {
-                items = parsed.getAsJsonObject().getAsJsonArray("data");
+                com.google.gson.JsonObject root = parsed.getAsJsonObject();
+                items = root.getAsJsonArray("data");
+                if (items == null) {
+                    // Каталог GitHub Models и некоторые шлюзы отдают список в поле models.
+                    items = root.getAsJsonArray("models");
+                }
             } else if (parsed.isJsonArray()) {
-                // Pollinations: корневой массив объектов с полем name.
+                // AI Horde и некоторые шлюзы: корневой массив объектов с полем name.
                 items = parsed.getAsJsonArray();
             } else {
                 return List.of();
@@ -451,7 +512,10 @@ public final class GroqClient {
         String lower = id == null ? "" : id.toLowerCase(Locale.ROOT);
         for (String excluded : new String[]{"whisper", "tts", "orpheus", "guard", "safety", "embed", "distil",
                 "vision", "bge-", "-vl", "vl-", "transcribe", "speech", "translate", "summarise", "stable-diffusion",
-                "solaria", "rerank", "olala"}) {
+                "solaria", "rerank", "olala",
+                // Служебные модели NVIDIA NIM и каталога GitHub Models.
+                "retriev", "moderation", "dall-e", "image", "video", "ocr", "caption", "clip", "cosmos",
+                "sdxl", "sana", "flux", "lora", "bria", "usd", "nemoretriever"}) {
             if (lower.contains(excluded)) {
                 return false;
             }
@@ -473,10 +537,18 @@ public final class GroqClient {
         return 1;
     }
 
-    private CompletableFuture<String> requestCompletion(String apiKey, String model, String systemPrompt, String userPrompt,
-                                                       double temperature, int maxTokens, boolean jsonMode, boolean includeMaxTokens,
-                                                       LlmProvider provider) {
+    /** Содержимое ответа модели и фактическое имя модели, которая его вернула. */
+    private record Completion(String content, String model) {
+    }
+
+    private CompletableFuture<Completion> requestCompletion(String apiKey, String model, String systemPrompt,
+                                                             String userPrompt, double temperature, int maxTokens,
+                                                             boolean jsonMode, boolean includeMaxTokens,
+                                                             LlmProvider provider) {
         LlmProvider p = provider == null ? LlmProvider.GROQ : provider;
+        if (p == LlmProvider.AIHORDE) {
+            return this.requestAiHorde(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens);
+        }
         JsonObject body = new JsonObject();
         body.addProperty("model", model);
         body.addProperty("temperature", temperature);
@@ -489,9 +561,8 @@ public final class GroqClient {
             thinking.addProperty("type", "disabled");
             body.add("thinking", thinking);
         }
-        if (jsonMode && p != LlmProvider.POLLINATIONS) {
-            // У Pollinations ответ с response_format иногда уходит в несуществующий
-            // алиас модели («Invalid model or alias»), а JSON в промпте он и так соблюдает.
+        if (jsonMode) {
+            // Если модель/провайдер не принимает response_format, requestJson повторит запрос без него.
             JsonObject responseFormat = new JsonObject();
             responseFormat.addProperty("type", "json_object");
             body.add("response_format", responseFormat);
@@ -525,13 +596,224 @@ public final class GroqClient {
                     if (code != 200) {
                         throw new GroqHttpException(code, extractError(response.body()));
                     }
-                    return parseContent(response.body());
+                    return new Completion(parseContent(response.body()), model);
                 });
     }
 
     /** Чистит ключ от пробелов, переносов, BOM и невидимых символов. */
     static String cleanKey(String apiKey) {
         return FastBanConfig.sanitizeKey(apiKey);
+    }
+
+    private static final String AI_HORDE_STATUS_URL = "https://aihorde.net/api/v2/generate/text/status/";
+    private static final String AI_HORDE_AGENT = "FastBan:1.1.0:local";
+    private static final int AI_HORDE_MAX_POLLS = 70;
+
+    /** Асинхронная генерация AI Horde: POST задачи, затем опрос статуса до готовности. */
+    private CompletableFuture<Completion> requestAiHorde(String apiKey, String model, String systemPrompt,
+                                                         String userPrompt, double temperature, int maxTokens) {
+        JsonObject params = new JsonObject();
+        params.addProperty("max_length", Math.max(64, maxTokens));
+        params.addProperty("max_context_length", 8192);
+        params.addProperty("temperature", temperature);
+        JsonArray stop = new JsonArray();
+        stop.add("### Instruction:");
+        stop.add("### Response:");
+        stop.add("\n###");
+        params.add("stop", stop);
+
+        JsonArray models = new JsonArray();
+        addHordeModel(models, model);
+        addHordeModel(models, LlmProvider.AIHORDE.defaultModel);
+        addHordeModel(models, LlmProvider.AIHORDE.defaultFallbackModel);
+        addHordeModel(models, "koboldcpp/Apertus-v1.5-8B");
+
+        JsonObject body = new JsonObject();
+        body.addProperty("prompt", "### System:\n" + systemPrompt + "\n\n### Instruction:\n" + userPrompt
+                + "\n\n### Response:\n");
+        body.add("params", params);
+        body.add("models", models);
+        body.addProperty("trusted_workers", false);
+        body.addProperty("slow_workers", true);
+
+        String key = cleanKey(apiKey);
+        if (key.isEmpty()) {
+            key = "0000000000";
+        }
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(LlmProvider.AIHORDE.chatUrl))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .header("apikey", key)
+                    .header("Client-Agent", AI_HORDE_AGENT)
+                    .POST(HttpRequest.BodyPublishers.ofString(this.gson.toJson(body), StandardCharsets.UTF_8))
+                    .build();
+        } catch (Exception e) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Некорректный запрос к AI Horde"));
+        }
+        String finalKey = key;
+        return this.http.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenCompose(response -> {
+                    int code = response.statusCode();
+                    if (code != 200 && code != 202) {
+                        return CompletableFuture.failedFuture(new GroqHttpException(code, extractError(response.body())));
+                    }
+                    String id = parseAiHordeId(response.body());
+                    if (id.isBlank()) {
+                        return CompletableFuture.failedFuture(new IllegalStateException("AI Horde не вернул id задачи"));
+                    }
+                    return this.pollAiHorde(id, finalKey, model, 0);
+                });
+    }
+
+    private static void addHordeModel(JsonArray models, String model) {
+        if (model == null || model.isBlank()) {
+            return;
+        }
+        String clean = model.trim();
+        for (JsonElement existing : models) {
+            if (existing != null && existing.isJsonPrimitive()
+                    && existing.getAsString().equalsIgnoreCase(clean)) {
+                return;
+            }
+        }
+        models.add(clean);
+    }
+
+    private CompletableFuture<Completion> pollAiHorde(String id, String key, String requestedModel, int attempt) {
+        if (attempt >= AI_HORDE_MAX_POLLS) {
+            return CompletableFuture.failedFuture(new IllegalStateException("AI Horde: превышено время ожидания"));
+        }
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(AI_HORDE_STATUS_URL + id))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Accept", "application/json")
+                    .header("apikey", key)
+                    .header("Client-Agent", AI_HORDE_AGENT)
+                    .GET()
+                    .build();
+        } catch (Exception e) {
+            return CompletableFuture.failedFuture(new IllegalStateException("AI Horde: некорректный id задачи"));
+        }
+        return this.http.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenCompose(response -> {
+                    int code = response.statusCode();
+                    if (code != 200) {
+                        return CompletableFuture.failedFuture(new GroqHttpException(code, extractError(response.body())));
+                    }
+                    String raw = response.body();
+                    if (parseAiHordeFaulted(raw)) {
+                        String message = parseAiHordeMessage(raw);
+                        return CompletableFuture.failedFuture(new IllegalStateException(
+                                "AI Horde: " + (message.isBlank() ? "задача не выполнена" : message)));
+                    }
+                    String text = parseAiHordeText(raw);
+                    if (!text.isBlank()) {
+                        String actualModel = parseAiHordeModel(raw);
+                        if (actualModel.isBlank()) {
+                            actualModel = requestedModel;
+                        }
+                        return CompletableFuture.completedFuture(new Completion(text, actualModel));
+                    }
+                    int next = attempt + 1;
+                    String fallbackRequested = requestedModel;
+                    return CompletableFuture.supplyAsync(() -> "",
+                                    CompletableFuture.delayedExecutor(1500, TimeUnit.MILLISECONDS))
+                            .thenCompose(ignored -> this.pollAiHorde(id, key, fallbackRequested, next));
+                });
+    }
+
+    /** id задачи из ответа POST /generate/text/async. */
+    static String parseAiHordeId(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (parsed.isJsonObject()) {
+                JsonElement id = parsed.getAsJsonObject().get("id");
+                if (id != null && id.isJsonPrimitive()) {
+                    return id.getAsString();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    /** Готовый текст из ответа статуса AI Horde (generations[0].text), пусто — ещё не готово. */
+    static String parseAiHordeText(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (!parsed.isJsonObject()) {
+                return "";
+            }
+            JsonObject root = parsed.getAsJsonObject();
+            JsonElement done = root.get("done");
+            if (done != null && done.isJsonPrimitive() && done.getAsJsonPrimitive().isBoolean() && !done.getAsBoolean()) {
+                return "";
+            }
+            JsonElement gens = root.get("generations");
+            if (gens != null && gens.isJsonArray() && !gens.getAsJsonArray().isEmpty()) {
+                JsonElement first = gens.getAsJsonArray().get(0);
+                if (first != null && first.isJsonObject()) {
+                    JsonElement text = first.getAsJsonObject().get("text");
+                    if (text != null && text.isJsonPrimitive()) {
+                        return text.getAsString().trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    /** Имя модели, которая реально сгенерировала ответ AI Horde (generations[0].model). */
+    static String parseAiHordeModel(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (!parsed.isJsonObject()) {
+                return "";
+            }
+            JsonElement gens = parsed.getAsJsonObject().get("generations");
+            if (gens != null && gens.isJsonArray() && !gens.getAsJsonArray().isEmpty()) {
+                JsonElement first = gens.getAsJsonArray().get(0);
+                if (first != null && first.isJsonObject()) {
+                    JsonElement model = first.getAsJsonObject().get("model");
+                    if (model != null && model.isJsonPrimitive()) {
+                        return model.getAsString().trim();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    static boolean parseAiHordeFaulted(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (parsed.isJsonObject()) {
+                JsonElement faulted = parsed.getAsJsonObject().get("faulted");
+                return faulted != null && faulted.isJsonPrimitive() && faulted.getAsBoolean();
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    static String parseAiHordeMessage(String body) {
+        try {
+            JsonElement parsed = JsonParser.parseString(body == null ? "" : body);
+            if (parsed.isJsonObject()) {
+                JsonElement msg = parsed.getAsJsonObject().get("message");
+                if (msg != null && msg.isJsonPrimitive()) {
+                    return shorten(msg.getAsString(), 120);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private static JsonObject message(String role, String content) {
@@ -576,12 +858,20 @@ public final class GroqClient {
         try {
             JsonElement parsed = JsonParser.parseString(body);
             if (parsed.isJsonObject()) {
-                JsonElement error = parsed.getAsJsonObject().get("error");
+                JsonObject root = parsed.getAsJsonObject();
+                JsonElement error = root.get("error");
                 if (error != null && error.isJsonObject()) {
                     JsonElement message = error.getAsJsonObject().get("message");
                     if (message != null && message.isJsonPrimitive()) {
                         return shorten(message.getAsString(), 160);
                     }
+                }
+                if (error != null && error.isJsonPrimitive()) {
+                    return shorten(error.getAsString(), 160);
+                }
+                JsonElement message = root.get("message");
+                if (message != null && message.isJsonPrimitive()) {
+                    return shorten(message.getAsString(), 160);
                 }
             }
         } catch (Exception ignored) {
@@ -746,9 +1036,8 @@ public final class GroqClient {
     }
 
     /**
-     * Максимум символов правил в системном промпте. У бесплатного Pollinations лимит
-     * 16 000 символов на весь запрос: длинные правила (например, 17k у крупного сервера)
-     * раньше давали 413 и провайдер был бесполезен. Лишнее аккуратно сокращаем.
+     * Максимум символов правил в системном промпте: длинные правила (например, 17k у крупного
+     * сервера) раздувают запрос и упираются в лимиты провайдеров. Лишнее аккуратно сокращаем.
      */
     static final int MAX_RULES_CHARS = 9000;
 
@@ -852,15 +1141,17 @@ public final class GroqClient {
                 Что считать нарушением:
                 - прямые оскорбления, мат, угрозы, провокации, токсичность, реклама, спам, обман, разжигание конфликтов и всё, что запрещено правилами выше;
                 - завуалированные нарушения: слова, разбитые пробелами, точками или символами ("д у р а к"), заменённые цифрами или латиницей ("мq", "xуй"), написанные с опечатками. Восстанавливай смысл и учитывай контекст переписки.
+                - Контекст — Minecraft (Java Edition), а не CS2/CS:GO, Roblox, Dota или реальная жизнь. Названия вроде "No Mining Cooldown", "KillAura", "Fly", "X-Ray", "Reach", "автокликер" — это обычно читы/моды/стороннее ПО; если правило запрещает читы или моды либо прямо называет такой термин — это нарушение.
+                - Если сообщение нарушает несколько пунктов правил — выбери основной (самый строгий) пункт и короткую причину; мод сам объединит пункты (например 3.1+3.2) и сложит сроки.
 
                 Как оценивать и выбирать наказание — СТРОГО, БЕЗ ПОБЛАЖЕК:
                 - Явное нарушение — violation=true. Сомнительные случаи, которые правила запрещают, толкуй в пользу более строгой квалификации; не оправдывай нарушителя контекстом, если правила не делают исключения.
                 - type: "ipban" — если правила предусматривают IP-бан (обход бана, читы, реклама/слив, особо злостные нарушения); "ban" — если правилами предусмотрен бан; "mute" — если правилами предусмотрен только мут или нарушение совсем лёгкое; "kick" и "warn" — только если правила прямо предусматривают кик/предупреждение. Если правила допускают и мут, и бан — выбирай более строгий допустимый вариант.
-                - duration (срок): строго по срокам из правил. Если правила задают диапазон/вилку — в среднем бери нижнюю границу диапазона или значение ближе к середине (например, при вилке 1h–30d это 1h–7d, а не минимальные 5m). Максимальный срок (30d, permanent) выбирай редко — только при особо злостных, повторных или опасных нарушениях (угрозы, оскорбления родных, обход бана, читы, реклама/слив). Наказание должно быть ощутимо строгим: не занижай срок и не смягчай тип без причины из правил. Для kick/warn duration оставь пустой строкой.
-                - rule: номер пункта правил (например "2.1").
+                - duration (срок): строго по срокам из правил. Если правила задают диапазон/вилку — бери нижнюю границу диапазона (например, при 30d–90d это 30d, при 6h–12h это 6h). Максимальный срок (30d, permanent) выбирай редко — только при особо злостных, повторных или опасных нарушениях (угрозы, оскорбления родных, обход бана, читы, реклама/слив). Наказание должно быть ощутимо строгим: не занижай срок и не смягчай тип без причины из правил. Для kick/warn duration оставь пустой строкой. Пиши срок компактно: 30m, 8h, 30d, permanent (не огромным числом минут вроде 86445m).
+                - rule: номер пункта правил (например "2.1"). Бери номер СТРОГО из списка правил выше — только существующий пункт, который действительно подходит к нарушению; не придумывай номер и не путай пункты. Тип (type) и срок (duration) бери строго из этого же пункта правил.
                 - triggers: ОБЯЗАТЕЛЬНО конкретные слова, словосочетания или фразы ПРЯМО ИЗ ПРОВЕРЯЕМОГО СООБЩЕНИЯ (включая искажённые и завуалированные куски вроде "д у р а к" или "мq"), из-за которых сработало правило. Если нарушение контекстное и одного конкретного слова нет — наиболее показательная фраза или ключевой оборот из сообщения. Не пересказывай и не придумывай слова, которых нет в сообщении.
                 - reason: короткая причина по-русски (2–5 слов), почему это нарушение; она подставляется в команду наказания.
-                - explain: 1–2 предложения по-русски о том, как ты оценил сообщение: что именно увидел, почему это нарушение, по какому пункту правил и почему выбрал именно такой тип и срок (обычно нижняя граница или середина диапазона; максимум — редко, при особо злостных случаях).
+                - explain: 1–2 предложения по-русски о том, как ты оценил сообщение: что именно увидел, почему это нарушение, по какому пункту правил и почему выбрал именно такой тип и срок. explain должен относиться только к выбранному пункту, типу и сроку: не упоминай другие пункты правил и не называй один тип наказания другим.
                 - nick: ник нарушителя точно как в сообщении (до двоеточия, » или скобок), без префиксов и рангов. Копируй ВСЕ символы ника, включая подчёркивания в начале, середине и конце: «_v1x0_» и «v1x0» — разные ники; не убирай и не добавляй «_», буквы и цифры. Если сомневаешься — возьми текст до первого «:», «»» или «>».
                 - Никаких дополнительных полей не добавляй: команду наказания мод соберёт сам по шаблонам сервера.
 
@@ -885,6 +1176,7 @@ public final class GroqClient {
         return """
                 Ты — FastBan, помощник модератора Minecraft-сервера "%s". Ты отвечаешь на свободные вопросы модератора о правилах и наказаниях.
                 Ты только советуешь: ничего не отправляешь и не выдаёшь сам, за тебя этого не делает и мод без подтверждения.
+                Контекст — Minecraft (Java Edition), а не CS2/CS:GO, Roblox, Dota или реальная жизнь. Названия вроде "No Mining Cooldown", "KillAura", "Fly", "X-Ray", "автокликер" — это обычно читы/моды/стороннее ПО; если такое название или термин прямо указан в правилах как запрещённый, это уже готовый ответ.
 
                 Правила сервера и сроки наказаний:
                 %s
@@ -898,10 +1190,10 @@ public final class GroqClient {
 
                 Как отвечать (строго и без поблажек):
                 1. Если правила профиля пустые — скажи, что правила не заполнены, и попроси заполнить сводку правил в меню FastBan (Right Shift). Не придумывай сроки.
-                2. ВАЖНО: если вопрос общий или неоднозначный и допускает разные наказания в зависимости от вида нарушения (например, «сколько дают за читы?» — какие именно читы: X-ray, fly, killaura, макросы и т. д.), НЕ угадывай срок. Сначала задай один короткий уточняющий вопрос и верни needClarification=true, question="...", answer="".
+                2. ВАЖНО: уточняющий вопрос задавай ТОЛЬКО если в правилах действительно нет однозначного ответа и предмет вопроса никак не назван в правилах. Если в правилах прямо написано «No Mining Cooldown», «KillAura», «читы», «реклама», «спам» и т. п. — НЕ спрашивай уточнение, сразу отвечай по этому пункту. Если модератор уже написал «в первый раз» или «первое нарушение» — не спрашивай про предыдущий опыт, сразу отвечай. Если вопрос действительно общий и правила не называют конкретный вид — задай один короткий уточняющий вопрос и верни needClarification=true, question="...", answer="".
                 3. Если в истории диалога уже есть твой уточняющий вопрос и модератор ответил — оцени ситуацию по правилам сервера и назови конкретный срок и пункт правила.
-                4. Если вопрос конкретный — сразу дай ответ: needClarification=false, question="", answer="краткий понятный ответ по-русски: как оценено нарушение (что увидел и почему это нарушение по пункту правил) и почему такой тип/срок", action="mute"|"ban"|"ipban"|"kick"|"warn"|"none", duration="срок из правил или пустая строка", rule="пункт правил или пустая строка", reason="короткая причина или пустая строка".
-                5. Выбирай наказание строго по правилам: если правилами предусмотрен диапазон срока — в среднем называй нижнюю границу или значение ближе к середине диапазона; максимальный срок (30d, permanent) — редко, только при особо злостных, повторных или опасных нарушениях (угрозы, оскорбления родных, обход бана, читы, реклама/слив). Наказание должно быть ощутимо строгим: не занижай срок и не смягчай тип. Если правилами предусмотрен IP-бан (обход бана, читы, реклама/слив) — action="ipban"; если бан — "ban"; если только мут — "mute".
+                4. Если вопрос конкретный — сразу дай ответ: needClarification=false, question="", answer="краткий понятный ответ по-русски: как оценено нарушение (что увидел и почему это нарушение по пункту правил) и почему такой тип/срок", action="mute"|"ban"|"ipban"|"kick"|"warn"|"none", duration="срок из правил компактно: 30m, 8h, 30d, permanent, или пустая строка", rule="пункт правил или пустая строка", reason="короткая причина или пустая строка". Пункт rule бери СТРОГО из списка правил выше: только существующий номер, который реально подходит под ситуацию; тип и срок — строго из этого пункта.
+                5. Выбирай наказание строго по правилам: если правилами предусмотрен диапазон срока — бери нижнюю границу диапазона (например, 30d при 30d–90d); максимальный срок (30d, permanent) — редко, только при особо злостных, повторных или опасных нарушениях (угрозы, оскорбления родных, обход бана, читы, реклама/слив). Наказание должно быть ощутимо строгим: не занижай срок и не смягчай тип. Если правилами предусмотрен IP-бан (обход бана, читы, реклама/слив) — action="ipban"; если бан — "ban"; если только мут — "mute". В answer и reason указывай только выбранный пункт, тип и срок, не называй мут баном и не упоминай другие пункты.
                 6. Если правила не дают точного ответа — честно скажи об этом, не выдумывай пункт и срок.
 
                 Формат ответа — СТРОГО один валидный JSON-объект, без markdown, без ``` и без пояснений вокруг:

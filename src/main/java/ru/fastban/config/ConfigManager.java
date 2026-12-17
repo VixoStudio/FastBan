@@ -221,24 +221,97 @@ public final class ConfigManager {
 
     /** Автопереключение активного профиля по адресу сервера при входе в игру. */
     public synchronized ServerProfile autoSwitchForServer(String address) {
-        if (address == null || address.isBlank()) {
+        return this.autoSwitchForServer(address, null);
+    }
+
+    /**
+     * Автопереключение профиля по адресу сервера. Профиль может хранить один адрес
+     * или несколько через запятую/пробел; порт в адресе профиля необязателен.
+     * Совпадает точный адрес, поддомен указанного домена или IP-адрес подключения.
+     */
+    public synchronized ServerProfile autoSwitchForServer(String address, String connectionAddress) {
+        HostPort primary = HostPort.parse(address);
+        HostPort secondary = HostPort.parse(connectionAddress);
+        if (primary == null && secondary == null) {
             return null;
         }
-        String addr = address.trim().toLowerCase(Locale.ROOT);
         for (ServerProfile profile : this.profiles) {
-            String host = profile.serverAddress == null ? "" : profile.serverAddress.trim().toLowerCase(Locale.ROOT);
-            if (host.isEmpty()) {
-                continue;
-            }
-            if (addr.equals(host) || addr.contains(host)) {
-                if (!profile.profileName.equals(this.config.activeProfile)) {
-                    this.config.activeProfile = profile.profileName;
-                    this.saveConfig();
+            for (String rawToken : addressTokens(profile.serverAddress)) {
+                HostPort token = HostPort.parse(rawToken);
+                if (token == null) {
+                    continue;
                 }
-                return profile;
+                if (token.matches(primary) || token.matches(secondary)) {
+                    if (!profile.profileName.equals(this.config.activeProfile)) {
+                        this.config.activeProfile = profile.profileName;
+                        this.saveConfig();
+                    }
+                    return profile;
+                }
             }
         }
         return null;
+    }
+
+    /** Адреса профиля: один или несколько через пробел, запятую или точку с запятой. */
+    private static List<String> addressTokens(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String part : raw.split("[\\s,;]+")) {
+            String token = part.trim();
+            if (!token.isEmpty()) {
+                out.add(token);
+            }
+        }
+        return out;
+    }
+
+    /** Адрес вида host, host:port или [ipv6]:port. */
+    private static final class HostPort {
+        final String host;
+        final String port;
+
+        private HostPort(String host, String port) {
+            this.host = host;
+            this.port = port;
+        }
+
+        static HostPort parse(String raw) {
+            if (raw == null) {
+                return null;
+            }
+            String value = raw.trim().toLowerCase(Locale.ROOT);
+            if (value.isEmpty()) {
+                return null;
+            }
+            if (value.startsWith("[") && value.contains("]")) {
+                // IPv6 в квадратных скобках: [::1]:25565.
+                int end = value.indexOf(']');
+                String host = value.substring(1, end);
+                String rest = value.substring(end + 1);
+                String port = rest.startsWith(":") && rest.length() > 1 ? rest.substring(1) : null;
+                return new HostPort(host, port);
+            }
+            int colon = value.indexOf(':');
+            if (colon > 0 && value.indexOf(':', colon + 1) < 0
+                    && value.length() > colon + 1 && value.substring(colon + 1).matches("\\d{1,5}")) {
+                return new HostPort(value.substring(0, colon), value.substring(colon + 1));
+            }
+            return new HostPort(value, null);
+        }
+
+        /** Точный адрес или поддомен; порт учитывается, только если указан в обоих адресах. */
+        boolean matches(HostPort other) {
+            if (other == null || this.host.isEmpty() || other.host.isEmpty()) {
+                return false;
+            }
+            if (!other.host.equals(this.host) && !other.host.endsWith("." + this.host)) {
+                return false;
+            }
+            return this.port == null || other.port == null || this.port.equals(other.port);
+        }
     }
 
     private void normalizeConfig() {
@@ -248,7 +321,10 @@ public final class ConfigManager {
         if (this.config.apiKey == null) {
             this.config.apiKey = "";
         }
-        LlmProvider p = LlmProvider.fromId(this.config.provider);
+        String rawProvider = this.config.provider == null ? "" : this.config.provider.trim().toLowerCase(Locale.ROOT);
+        // Старый конфиг без provider или с удалённым Pollinations переводится на OVH AI.
+        boolean wasPollinations = rawProvider.isEmpty() || "pollinations".equals(rawProvider);
+        LlmProvider p = LlmProvider.fromId(rawProvider.isEmpty() ? "ovh" : rawProvider);
         boolean changed = !p.id.equals(this.config.provider);
         this.config.provider = p.id;
         if (this.config.providerKeys == null) {
@@ -327,7 +403,7 @@ public final class ConfigManager {
         java.util.List<String> storedPool = this.config.providerKeyPools.get(p.id);
         String storedSingle = FastBanConfig.sanitizeKey(this.config.providerKeys.get(p.id));
         boolean hasStored = (storedPool != null && !storedPool.isEmpty()) || !storedSingle.isEmpty();
-        if (p == LlmProvider.POLLINATIONS && !currentKey.isEmpty() && !hasStored) {
+        if (wasPollinations && !currentKey.isEmpty() && !hasStored) {
             // Очень старый конфиг: один apiKey (Groq) и не было поля provider.
             java.util.List<String> groqPool = this.config.providerKeyPools.get(LlmProvider.GROQ.id);
             String groqSingle = FastBanConfig.sanitizeKey(this.config.providerKeys.get(LlmProvider.GROQ.id));
@@ -336,11 +412,11 @@ public final class ConfigManager {
                 p = LlmProvider.GROQ;
                 this.config.provider = p.id;
                 if (this.config.model == null || this.config.model.isBlank()
-                        || this.config.model.equalsIgnoreCase(LlmProvider.POLLINATIONS.defaultModel)) {
+                        || FastBanConfig.isLegacyModel(this.config.model)) {
                     this.config.model = p.defaultModel;
                 }
                 if (this.config.fallbackModel == null || this.config.fallbackModel.isBlank()
-                        || this.config.fallbackModel.equalsIgnoreCase(LlmProvider.POLLINATIONS.defaultModel)) {
+                        || FastBanConfig.isLegacyModel(this.config.fallbackModel)) {
                     this.config.fallbackModel = p.defaultFallbackModel;
                 }
                 changed = true;
@@ -356,7 +432,7 @@ public final class ConfigManager {
             changed = true;
         }
 
-        // Старые модели Groq заменяем на актуальные; чужие для Pollinations — на дефолт.
+        // Старые модели (в том числе Pollinations openai-fast) заменяем на актуальные.
         if (this.config.model == null || this.config.model.isBlank() || isForeignModel(this.config.model, p)) {
             this.config.model = p.defaultModel;
             changed = true;
@@ -368,6 +444,20 @@ public final class ConfigManager {
         }
         if (this.config.activeProfile == null) {
             this.config.activeProfile = "";
+        }
+        if (this.config.theme == null) {
+            this.config.theme = new ThemeConfig();
+            changed = true;
+        }
+        if (this.config.theme.normalize()) {
+            changed = true;
+        }
+        if (CheckTrigger.enforceInvariant(this.config)) {
+            changed = true;
+        }
+        if (this.config.maxContextMessages < 0 || this.config.maxContextMessages > 8) {
+            this.config.maxContextMessages = Math.max(0, Math.min(8, this.config.maxContextMessages));
+            changed = true;
         }
         if (changed) {
             this.saveConfig();
@@ -382,8 +472,8 @@ public final class ConfigManager {
         if (FastBanConfig.isLegacyModel(model)) {
             return true;
         }
-        // У Pollinations имена моделей без слэша; «Qwen/...» — след удалённого SiliconFlow/Groq.
-        return p == LlmProvider.POLLINATIONS && model.contains("/");
+        // «Qwen/...» — след удалённого SiliconFlow/Groq.
+        return model.contains("/") && p == LlmProvider.OVH;
     }
 
     private void normalizeProfile(ServerProfile profile, String fallbackName) {

@@ -1,4 +1,5 @@
 package ru.fastban.ui;
+import ru.fastban.i18n.Lang;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
@@ -55,6 +56,7 @@ public final class FastBanScreen extends Screen {
     private FlatButton addButton;
     private FlatButton deleteButton;
     private FlatButton apiKeyButton;
+    private FlatButton settingsButton;
     private FlatButton commandsButton;
 
     private String status = "";
@@ -145,26 +147,29 @@ public final class FastBanScreen extends Screen {
             rowY += rowHeight;
         }
         int half = (this.leftWidth - 4) / 2;
-        this.addButton = new FlatButton(MARGIN, buttonsY, half, 20, "+ Профиль", this::onAddProfile);
+        this.addButton = new FlatButton(MARGIN, buttonsY, half, 20, Lang.tr("+ Профиль"), this::onAddProfile);
         this.addDrawableChild(this.addButton);
-        this.deleteButton = new FlatButton(MARGIN + half + 4, buttonsY, this.leftWidth - half - 4, 20, "Удалить", this::onDeleteProfile).danger();
+        this.deleteButton = new FlatButton(MARGIN + half + 4, buttonsY, this.leftWidth - half - 4, 20, Lang.tr("Удалить"), this::onDeleteProfile).danger();
         this.addDrawableChild(this.deleteButton);
 
         // ---- Шапка ----
-        this.apiKeyButton = new FlatButton(this.width - MARGIN - 88, 8, 88, 18, "API ключ", this::openApiKeyScreen);
+        this.apiKeyButton = new FlatButton(this.width - MARGIN - 88, 8, 88, 18, Lang.tr("API ключ"), this::openApiKeyScreen);
         this.addDrawableChild(this.apiKeyButton);
+        this.settingsButton = new FlatButton(this.width - MARGIN - 88 - 6 - 84, 8, 84, 18, Lang.tr("Настройки"),
+                this::openSettingsScreen);
+        this.addDrawableChild(this.settingsButton);
 
         int fx = this.rightX;
         int fw = this.rightWidth;
 
         // ---- Вкладки: Правила | Вопрос по правилам ----
         int tabW = Math.max(90, Math.min(130, (fw - 6) / 2));
-        this.tabRules = new FlatButton(fx, TOP, tabW, 14, "Правила", () -> this.switchMode(false));
+        this.tabRules = new FlatButton(fx, TOP, tabW, 14, Lang.tr("Правила"), () -> this.switchMode(false));
         if (!this.askMode) {
             this.tabRules.accent();
         }
         this.addDrawableChild(this.tabRules);
-        this.tabAsk = new FlatButton(fx + tabW + 6, TOP, fw - tabW - 6, 14, "Вопрос по правилам", this::onOpenAsk);
+        this.tabAsk = new FlatButton(fx + tabW + 6, TOP, fw - tabW - 6, 14, Lang.tr("Вопрос по правилам"), this::onOpenAsk);
         if (this.askMode) {
             this.tabAsk.accent();
         }
@@ -185,31 +190,31 @@ public final class FastBanScreen extends Screen {
 
         // Сетка (без наложений): вкладки 44..58, подписи 60..69, поля 70..88,
         // умная настройка 92..110, подсказки 114..143, подпись правил 146..155, правила 158..height-42.
-        this.nameField = this.addField(fx, 70, firstWidth, "Название профиля", this.editing.profileName, 48);
+        this.nameField = this.addField(fx, 70, firstWidth, Lang.tr("Название профиля"), this.editing.profileName, 48);
         this.serverField = this.addField(fx + firstWidth + columnGap, 70, secondWidth,
-                "Сервер (необязательно)", this.editing.serverAddress, 128);
+                Lang.tr("Сервер или IP (можно несколько)"), this.editing.serverAddress, 128);
 
         int commandsWidth = Math.max(150, Math.min(fw - 96, 240));
         this.commandsButton = new FlatButton(fx, 92, commandsWidth, 18,
-                "Умная настройка команд…", this::onOpenCommandSetup).accent();
+                Lang.tr("Умная настройка команд…"), this::onOpenCommandSetup).accent();
         this.addDrawableChild(this.commandsButton);
         int checkWidth = fw - commandsWidth - 6;
         if (checkWidth >= 70) {
             this.askButton = new FlatButton(fx + commandsWidth + 6, 92, checkWidth, 18,
-                    "Проверить профиль", this::onCheckProfile);
+                    Lang.tr("Проверить профиль"), this::onCheckProfile);
             this.addDrawableChild(this.askButton);
         }
 
         int rulesTop = 158;
         this.rulesLabelY = rulesTop - 12;
         if (this.editing != null) {
-            this.previewMute = "Мут: " + CommandTemplate.templateForProfile(this.editing, "mute")
+            this.previewMute = Lang.tr("Мут: ") + CommandTemplate.templateForProfile(this.editing, "mute")
                     + "  ·  {reason} → " + ReasonMode.fromKey(this.editing.muteReasonMode).label();
-            this.previewBan = "Бан: " + CommandTemplate.templateForProfile(this.editing, "ban")
+            this.previewBan = Lang.tr("Бан: ") + CommandTemplate.templateForProfile(this.editing, "ban")
                     + "  ·  {reason} → " + ReasonMode.fromKey(this.editing.banReasonMode).label();
-            this.previewIpban = "IP-бан: " + CommandTemplate.templateForProfile(this.editing, "ipban")
+            this.previewIpban = Lang.tr("IP-бан: ") + CommandTemplate.templateForProfile(this.editing, "ipban")
                     + "  ·  {reason} → " + ReasonMode.fromKey(this.editing.ipBanReasonMode).label()
-                    + "  ·  кик/варн — в настройке команд";
+                    + Lang.tr("  ·  кик/варн — в настройке команд");
         } else {
             this.previewMute = "";
             this.previewBan = "";
@@ -218,10 +223,10 @@ public final class FastBanScreen extends Screen {
         int rulesBottom = this.height - MARGIN - 28;
         int rulesHeight = Math.max(40, rulesBottom - rulesTop);
         this.rulesBox = new MultiLineTextBox(this.textRenderer, fx, rulesTop, fw, rulesHeight,
-                this.editing.rulesText, "Сводка правил сервера: пункты, сроки наказаний...");
+                this.editing.rulesText, Lang.tr("Сводка правил сервера: пункты, сроки наказаний..."));
         this.addDrawableChild(this.rulesBox);
 
-        this.saveButton = new FlatButton(fx + fw - 110, this.height - MARGIN - 20, 110, 20, "Сохранить", this::onSave).accent();
+        this.saveButton = new FlatButton(fx + fw - 110, this.height - MARGIN - 20, 110, 20, Lang.tr("Сохранить"), this::onSave).accent();
         this.addDrawableChild(this.saveButton);
     }
 
@@ -230,15 +235,15 @@ public final class FastBanScreen extends Screen {
         int bottomY = this.height - MARGIN - 20;
         int inputW = Math.max(60, fw - 90 - 6 - 80 - 6);
         this.askInput = new TextFieldWidget(this.textRenderer, fx, bottomY, inputW, 18,
-                Text.literal("Вопрос по правилам"));
+                Text.literal(Lang.tr("Вопрос по правилам")));
         this.askInput.setMaxLength(500);
-        this.askInput.setPlaceholder(Text.literal("Например: сколько дают за читы?"));
+        this.askInput.setPlaceholder(Text.literal(Lang.tr("Например: сколько дают за читы?")));
         this.addDrawableChild(this.askInput);
 
-        this.sendButton = new FlatButton(fx + inputW + 6, bottomY, 90, 18, "Спросить", this::onSendAsk).accent();
+        this.sendButton = new FlatButton(fx + inputW + 6, bottomY, 90, 18, Lang.tr("Спросить"), this::onSendAsk).accent();
         this.addDrawableChild(this.sendButton);
         this.clearAskButton = new FlatButton(fx + inputW + 6 + 90 + 6, bottomY, Math.min(80, fw - inputW - 90 - 12), 18,
-                "Очистить", () -> FastBanClient.getInstance().getAskSession().clear());
+                Lang.tr("Очистить"), () -> FastBanClient.getInstance().getAskSession().clear());
         this.addDrawableChild(this.clearAskButton);
 
         // Область диалога: от подписи провайдера до поля ввода, без наложений.
@@ -283,26 +288,26 @@ public final class FastBanScreen extends Screen {
         manager.setActiveProfile(created.profileName);
         this.editing = created;
         this.editingOriginalName = created.profileName;
-        this.setStatus("Создан пустой профиль \"" + created.profileName + "\"", Colors.TEXT_DIM);
+        this.setStatus(Lang.tr("Создан пустой профиль \"") + created.profileName + "\"", Colors.TEXT_DIM);
         this.clearAndInit();
     }
 
     private void onDeleteProfile() {
         ConfigManager manager = FastBanClient.getInstance().getConfigManager();
         if (this.editing == null || !manager.deleteProfile(this.editing)) {
-            this.setStatus("Нельзя удалить единственный профиль", Colors.RED);
+            this.setStatus(Lang.tr("Нельзя удалить единственный профиль"), Colors.RED);
             return;
         }
         ServerProfile active = manager.getActiveProfile();
         this.editing = active == null ? new ServerProfile() : active;
         this.editingOriginalName = this.editing.profileName;
-        this.setStatus("Профиль удалён", Colors.TEXT_DIM);
+        this.setStatus(Lang.tr("Профиль удалён"), Colors.TEXT_DIM);
         this.clearAndInit();
     }
 
     private void onSave() {
         if (this.saveProfileFromFields()) {
-            this.setStatus("Сохранено", Colors.GREEN);
+            this.setStatus(Lang.tr("Сохранено"), Colors.GREEN);
             this.clearAndInit();
         }
     }
@@ -314,12 +319,12 @@ public final class FastBanScreen extends Screen {
         ConfigManager manager = FastBanClient.getInstance().getConfigManager();
         String newName = this.nameField.getText().trim();
         if (newName.isEmpty()) {
-            this.setStatus("Укажите название профиля", Colors.RED);
+            this.setStatus(Lang.tr("Укажите название профиля"), Colors.RED);
             return false;
         }
         ServerProfile existing = manager.findProfile(newName);
         if (existing != null && existing != this.editing) {
-            this.setStatus("Профиль \"" + newName + "\" уже существует", Colors.RED);
+            this.setStatus(Lang.tr("Профиль \"") + newName + Lang.tr("\" уже существует"), Colors.RED);
             return false;
         }
 
@@ -359,37 +364,37 @@ public final class FastBanScreen extends Screen {
         }
         String name = this.nameField != null ? this.nameField.getText().trim() : this.editing.profileName;
         if (name.isEmpty()) {
-            this.setStatus("Укажи название профиля", Colors.RED);
+            this.setStatus(Lang.tr("Укажи название профиля"), Colors.RED);
             return;
         }
         ConfigManager manager = FastBanClient.getInstance().getConfigManager();
         ServerProfile existing = manager.findProfile(name);
         if (existing != null && existing != this.editing) {
-            this.setStatus("Профиль \"" + name + "\" уже существует", Colors.RED);
+            this.setStatus(Lang.tr("Профиль \"") + name + Lang.tr("\" уже существует"), Colors.RED);
             return;
         }
         String rules = this.rulesBox != null ? this.rulesBox.getText() : this.editing.rulesText;
         if (rules == null || rules.isBlank()) {
-            this.setStatus("Правила не заполнены", Colors.RED);
+            this.setStatus(Lang.tr("Правила не заполнены"), Colors.RED);
             return;
         }
         for (String type : CommandTemplate.TYPES) {
             String template = CommandTemplate.templateForProfile(this.editing, type);
             if (!CommandTemplate.hasPlaceholder(template, CommandTemplate.PLACEHOLDER_NICK)) {
-                this.setStatus("В шаблоне «" + typeLabel(type) + "» нет {nick}", Colors.RED);
+                this.setStatus(Lang.tr("В шаблоне «") + typeLabel(type) + Lang.tr("» нет {nick}"), Colors.RED);
                 return;
             }
         }
-        this.setStatus("Профиль заполнен", Colors.GREEN);
+        this.setStatus(Lang.tr("Профиль заполнен"), Colors.GREEN);
     }
 
     private static String typeLabel(String type) {
         return switch (CommandTemplate.normalizeType(type)) {
-            case "ban" -> "Бан";
-            case "ipban" -> "IP-бан";
-            case "kick" -> "Кик";
-            case "warn" -> "Варн";
-            default -> "Мут";
+            case "ban" -> Lang.tr("Бан");
+            case "ipban" -> Lang.tr("IP-бан");
+            case "kick" -> Lang.tr("Кик");
+            case "warn" -> Lang.tr("Варн");
+            default -> Lang.tr("Мут");
         };
     }
 
@@ -400,6 +405,10 @@ public final class FastBanScreen extends Screen {
 
     private void openApiKeyScreen() {
         this.client.setScreen(new ApiKeyScreen(this));
+    }
+
+    private void openSettingsScreen() {
+        this.client.setScreen(new SettingsScreen(this));
     }
 
     private void setStatus(String text, int color) {
@@ -428,7 +437,7 @@ public final class FastBanScreen extends Screen {
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
-        context.fill(0, 0, this.width, this.height, Colors.SCREEN_BG);
+        Draw.screenBackground(context, this.width, this.height);
     }
 
     @Override
@@ -449,16 +458,20 @@ public final class FastBanScreen extends Screen {
         FastBanConfig config = manager.getConfig();
         LlmProvider headerProvider = LlmProvider.fromId(config.provider);
         boolean keySet = !headerProvider.needsKey() || config.hasAnyKey(headerProvider);
-        String keyText = !headerProvider.needsKey() ? "Ключ не нужен" : (keySet ? "Ключ задан" : "Ключ не задан");
+        String keyText = !headerProvider.needsKey() ? Lang.tr("Бесплатный режим")
+                : (keySet ? Lang.tr("Ключ задан") : Lang.tr("Ключ не задан"));
         int titleWidth = this.textRenderer.getWidth("FastBan");
         int dotX = MARGIN + titleWidth + 10;
         context.fill(dotX, 15, dotX + 6, 21, keySet ? Colors.GREEN : Colors.RED);
         context.drawText(this.textRenderer, keyText, dotX + 10, 14, Colors.TEXT_DIM, false);
         if (this.width >= 420) {
-            String hint = "Проверка сообщения: двойной клик ЛКМ в чате  ·  Это меню: Right Shift  ·  Выдача: только с подтверждением";
+            String hint = Lang.tr("Проверка: ") + ru.fastban.config.CheckTrigger.describe(config)
+                    + (config.checkDoubleClick ? Lang.tr(" / дабл-клик") : "")
+                    + Lang.tr(" в чате  ·  Меню: Right Shift  ·  Выдача: с подтверждением");
             int hintX = dotX + 10 + this.textRenderer.getWidth(keyText) + 12;
-            // Подсказка не должна заезжать на кнопку «API ключ» справа.
-            int hintWidth = this.apiKeyButton.getX() - 8 - hintX;
+            // Подсказка не должна заезжать на кнопки «Настройки» и «API ключ» справа.
+            int rightBound = this.settingsButton != null ? this.settingsButton.getX() : this.apiKeyButton.getX();
+            int hintWidth = rightBound - 8 - hintX;
             if (hintWidth > 40) {
                 context.drawText(this.textRenderer, this.textRenderer.trimToWidth(hint, hintWidth),
                         hintX, 14, Colors.TEXT_DISABLED, false);
@@ -466,7 +479,7 @@ public final class FastBanScreen extends Screen {
         }
 
         // подписи левой колонки
-        context.drawText(this.textRenderer, "ПРОФИЛИ", MARGIN + 2, TOP + 2, Colors.TEXT_DISABLED, false);
+        context.drawText(this.textRenderer, Lang.tr("ПРОФИЛИ"), MARGIN + 2, TOP + 2, Colors.TEXT_DISABLED, false);
 
         if (this.askMode) {
             this.renderAsk(context, manager);
@@ -477,8 +490,8 @@ public final class FastBanScreen extends Screen {
 
     /** Рендер вкладки «Правила»: подписи, превью команд, предупреждение о пустых правилах. */
     private void renderRules(DrawContext context, ConfigManager manager, FastBanConfig config) {
-        context.drawText(this.textRenderer, "Название профиля", this.rightX, 60, Colors.TEXT_DISABLED, false);
-        context.drawText(this.textRenderer, "Сервер (необязательно)", this.rightX + (this.rightWidth - 10) / 2 + 10,
+        context.drawText(this.textRenderer, Lang.tr("Название профиля"), this.rightX, 60, Colors.TEXT_DISABLED, false);
+        context.drawText(this.textRenderer, Lang.tr("Сервер или IP (можно несколько)"), this.rightX + (this.rightWidth - 10) / 2 + 10,
                 60, Colors.TEXT_DISABLED, false);
 
         // подсказки и предпросмотр команд под кнопкой умной настройки
@@ -493,10 +506,10 @@ public final class FastBanScreen extends Screen {
                     infoX, infoY + 20, Colors.TEXT_DIM, false);
         }
 
-        context.drawText(this.textRenderer, "Правила сервера", this.rightX, this.rulesLabelY, Colors.TEXT_DIM, false);
+        context.drawText(this.textRenderer, Lang.tr("Правила сервера"), this.rightX, this.rulesLabelY, Colors.TEXT_DIM, false);
         if (this.editing != null && (this.editing.rulesText == null || this.editing.rulesText.isBlank())) {
-            String warn = "— пусто: вставь правила сервера (Ctrl+V)";
-            int labelWidth = this.textRenderer.getWidth("Правила сервера");
+            String warn = Lang.tr("— пусто: вставь правила сервера (Ctrl+V)");
+            int labelWidth = this.textRenderer.getWidth(Lang.tr("Правила сервера"));
             int warnWidth = Math.max(10, this.rightWidth - labelWidth - 6);
             context.drawText(this.textRenderer, this.textRenderer.trimToWidth(warn, warnWidth),
                     this.rightX + labelWidth + 6, this.rulesLabelY, Colors.RED, false);
@@ -512,10 +525,10 @@ public final class FastBanScreen extends Screen {
     /** Рендер вкладки «Вопрос по правилам»: подпись провайдера/профиля и история диалога. */
     private void renderAsk(DrawContext context, ConfigManager manager) {
         ServerProfile profile = manager.getActiveProfile();
-        String profileName = profile == null ? "нет профиля" : profile.profileName;
+        String profileName = profile == null ? Lang.tr("нет профиля") : profile.profileName;
         FastBanConfig config = manager.getConfig();
         LlmProvider provider = LlmProvider.fromId(config.provider);
-        String subtitle = "Провайдер: " + provider.label + " · профиль: " + profileName;
+        String subtitle = Lang.tr("Провайдер: ") + (provider.autoFree() ? Lang.tr("авто") : provider.label) + Lang.tr(" · профиль: ") + profileName;
         context.drawText(this.textRenderer, this.textRenderer.trimToWidth(subtitle, this.rightWidth),
                 this.rightX, 60, Colors.TEXT_DIM, false);
 

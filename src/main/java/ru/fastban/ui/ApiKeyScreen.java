@@ -1,4 +1,5 @@
 package ru.fastban.ui;
+import ru.fastban.i18n.Lang;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -42,6 +43,7 @@ public final class ApiKeyScreen extends Screen {
     private FlatButton addButton;
     private FlatButton openSiteButton;
     private FlatButton toggleVisibleButton;
+    private FlatButton deleteKeyButton;
     private FlatButton testButton;
     private FlatButton saveButton;
     private FlatButton backButton;
@@ -51,7 +53,10 @@ public final class ApiKeyScreen extends Screen {
     private LlmProvider currentProvider;
     private String draftKey = "";
     private boolean showKeys = false;
+    private boolean showFreeInfo = false;
     private int keyScroll = 0;
+    /** Выбранный в списке ключ (удаляется кнопкой «Удалить ключ»). */
+    private int selectedKeyIndex = 0;
     private LlmProvider testingProvider;
     /** Номер текущей проверки: ответы от прежних запусков игнорируются. */
     private int testSeq;
@@ -60,7 +65,7 @@ public final class ApiKeyScreen extends Screen {
     private String workingModel = "";
 
     public ApiKeyScreen(Screen parent) {
-        super(Text.literal("FastBan — API ключ"));
+        super(Text.literal(Lang.tr("FastBan — API ключ")));
         this.parent = parent;
     }
 
@@ -80,7 +85,9 @@ public final class ApiKeyScreen extends Screen {
         ConfigManager manager = FastBanClient.getInstance().getConfigManager();
         FastBanConfig config = manager.getConfig();
         if (this.currentProvider == null) {
-            this.currentProvider = LlmProvider.fromId(config.provider);
+            LlmProvider configured = LlmProvider.fromId(config.provider);
+            // Скрытые бесплатные провайдеры в окне ключей не показываем — только провайдеры с ключом.
+            this.currentProvider = configured.needsKey() ? configured : null;
         }
 
         this.panelWidth = Math.min(440, this.width - 28);
@@ -88,14 +95,14 @@ public final class ApiKeyScreen extends Screen {
         int px = this.panelX;
         int fullWidth = this.panelWidth;
 
-        // Переключатель провайдера.
-        LlmProvider[] providers = LlmProvider.values();
+        // Переключатель провайдера: только те, кому нужен API-ключ.
+        List<LlmProvider> providers = LlmProvider.keyedProviders();
         int gap = 4;
         int colW = (fullWidth - gap * (GRID_COLS - 1)) / GRID_COLS;
-        int rows = (providers.length + GRID_COLS - 1) / GRID_COLS;
+        int rows = (providers.size() + GRID_COLS - 1) / GRID_COLS;
         int gridTop = 50;
-        for (int i = 0; i < providers.length; i++) {
-            LlmProvider p = providers[i];
+        for (int i = 0; i < providers.size(); i++) {
+            LlmProvider p = providers.get(i);
             int col = i % GRID_COLS;
             int row = i / GRID_COLS;
             FlatButton b = new FlatButton(px + col * (colW + gap), gridTop + row * GRID_ROW_STEP, colW, 14, p.label,
@@ -118,14 +125,17 @@ public final class ApiKeyScreen extends Screen {
         this.listX = px;
         this.listWidth = fullWidth;
 
-        boolean needsKey = this.currentProvider.needsKey();
+        boolean needsKey = !this.showFreeInfo && this.currentProvider != null && this.currentProvider.needsKey();
         if (needsKey) {
             this.openSiteButton = new FlatButton(px + fullWidth - 118, this.keysLabelY - 3, 118, 14,
-                    "Открыть сайт", this::onOpenProviderSite);
+                    Lang.tr("Открыть сайт"), this::onOpenProviderSite);
             this.addDrawableChild(this.openSiteButton);
             this.toggleVisibleButton = new FlatButton(px + fullWidth - 118 - 4 - 76, this.keysLabelY - 3, 76, 14,
-                    this.showKeys ? "Скрыть" : "Показать", this::onToggleVisible);
+                    this.showKeys ? Lang.tr("Скрыть") : Lang.tr("Показать"), this::onToggleVisible);
             this.addDrawableChild(this.toggleVisibleButton);
+            this.deleteKeyButton = new FlatButton(px + fullWidth - 118 - 4 - 76 - 4 - 84, this.keysLabelY - 3, 84, 14,
+                    Lang.tr("Удалить ключ"), this::onDeleteKey).danger();
+            this.addDrawableChild(this.deleteKeyButton);
         }
 
         // Строка добавления ключа.
@@ -133,12 +143,12 @@ public final class ApiKeyScreen extends Screen {
             int addW = 78;
             int fieldW = fullWidth - addW - 6;
             this.keyField = new TextFieldWidget(this.textRenderer, px, this.inputY, fieldW, 18,
-                    Text.literal(this.currentProvider.keyHint));
+                    Text.literal(Lang.tr(this.currentProvider.keyHint)));
             this.keyField.setMaxLength(512);
-            this.keyField.setPlaceholder(Text.literal(this.currentProvider.keyHint));
+            this.keyField.setPlaceholder(Text.literal(Lang.tr(this.currentProvider.keyHint)));
             this.keyField.setText(this.draftKey);
             this.addDrawableChild(this.keyField);
-            this.addButton = new FlatButton(px + fieldW + 6, this.inputY, addW, 18, "Добавить", this::onAddKey);
+            this.addButton = new FlatButton(px + fieldW + 6, this.inputY, addW, 18, Lang.tr("Добавить"), this::onAddKey);
             this.addDrawableChild(this.addButton);
             this.keyField.setFocused(true);
             this.setFocused(this.keyField);
@@ -148,6 +158,9 @@ public final class ApiKeyScreen extends Screen {
         this.removeButtons.clear();
         if (needsKey) {
             List<String> keys = config.keysFor(this.currentProvider);
+            if (this.selectedKeyIndex < 0 || this.selectedKeyIndex >= keys.size()) {
+                this.selectedKeyIndex = Math.max(0, keys.size() - 1);
+            }
             int visible = this.visibleKeyRows();
             int maxScroll = Math.max(0, keys.size() - visible);
             if (this.keyScroll > maxScroll) {
@@ -170,11 +183,20 @@ public final class ApiKeyScreen extends Screen {
         }
 
         // Нижние кнопки.
-        this.testButton = new FlatButton(px, this.bottomY, 110, 20, "Тест", this::onTestKey);
+        this.testButton = new FlatButton(px, this.bottomY, 110, 20, Lang.tr("Тест"), this::onTestKey);
         this.addDrawableChild(this.testButton);
-        this.backButton = new FlatButton(px + fullWidth - 80, this.bottomY, 80, 20, "Назад", this::onBack);
+        int freeW = Math.min(120, fullWidth - 110 - 188 - 12);
+        if (freeW >= 60) {
+            FlatButton freeButton = new FlatButton(px + 118, this.bottomY, freeW, 20,
+                    this.showFreeInfo ? Lang.tr("Скрыть бесплатные") : Lang.tr("Бесплатные"), this::onToggleFreeInfo);
+            if (this.showFreeInfo) {
+                freeButton.accent();
+            }
+            this.addDrawableChild(freeButton);
+        }
+        this.backButton = new FlatButton(px + fullWidth - 80, this.bottomY, 80, 20, Lang.tr("Назад"), this::onBack);
         this.addDrawableChild(this.backButton);
-        this.saveButton = new FlatButton(px + fullWidth - 80 - 8 - 100, this.bottomY, 100, 20, "Сохранить",
+        this.saveButton = new FlatButton(px + fullWidth - 80 - 8 - 100, this.bottomY, 100, 20, Lang.tr("Сохранить"),
                 this::onSave).accent();
         this.addDrawableChild(this.saveButton);
 
@@ -261,7 +283,7 @@ public final class ApiKeyScreen extends Screen {
         List<String> keys = FastBanConfig.splitKeys(clip == null ? "" : clip.replace("•", ""));
         if (keys.isEmpty()) {
             String trimmed = clip == null ? "" : clip.trim();
-            this.status = trimmed.isEmpty() ? "Буфер обмена пуст" : "В буфере нет ключа";
+            this.status = trimmed.isEmpty() ? Lang.tr("Буфер обмена пуст") : Lang.tr("В буфере нет ключа");
             this.statusColor = Colors.RED;
             return;
         }
@@ -271,7 +293,7 @@ public final class ApiKeyScreen extends Screen {
         config.provider = this.currentProvider.id;
         manager.saveConfig();
         this.draftKey = "";
-        this.status = added > 0 ? "Добавлено: " + added : "Ключ уже добавлен";
+        this.status = added > 0 ? Lang.tr("Добавлено: ") + added : Lang.tr("Ключ уже добавлен");
         this.statusColor = added > 0 ? Colors.GREEN : Colors.TEXT_DIM;
         this.clearAndInit();
     }
@@ -282,13 +304,13 @@ public final class ApiKeyScreen extends Screen {
         }
         String raw = this.keyField == null ? "" : this.keyField.getText();
         if (raw.trim().isEmpty()) {
-            this.status = "Вставь ключ";
+            this.status = Lang.tr("Вставь ключ");
             this.statusColor = Colors.RED;
             return;
         }
         List<String> keys = FastBanConfig.splitKeys(raw);
         if (keys.isEmpty()) {
-            this.status = "Некорректный ключ";
+            this.status = Lang.tr("Некорректный ключ");
             this.statusColor = Colors.RED;
             return;
         }
@@ -301,7 +323,7 @@ public final class ApiKeyScreen extends Screen {
         if (this.keyField != null) {
             this.keyField.setText("");
         }
-        this.status = added > 0 ? "Добавлено: " + added : "Ключ уже добавлен";
+        this.status = added > 0 ? Lang.tr("Добавлено: ") + added : Lang.tr("Ключ уже добавлен");
         this.statusColor = added > 0 ? Colors.GREEN : Colors.TEXT_DIM;
         this.clearAndInit();
     }
@@ -318,10 +340,64 @@ public final class ApiKeyScreen extends Screen {
         }
         config.removeKeyFor(this.currentProvider, keys.get(index));
         manager.saveConfig();
-        this.status = "Ключ удалён";
+        this.status = Lang.tr("Ключ удалён");
         this.statusColor = Colors.TEXT_DIM;
+        this.selectedKeyIndex = index;
         this.syncDraft();
         this.clearAndInit();
+    }
+
+    /** Удаляет выбранный в списке ключ (по умолчанию первый). */
+    private void onDeleteKey() {
+        if (this.currentProvider == null || !this.currentProvider.needsKey() || this.isTesting()) {
+            return;
+        }
+        ConfigManager manager = FastBanClient.getInstance().getConfigManager();
+        FastBanConfig config = manager.getConfig();
+        List<String> keys = config.keysFor(this.currentProvider);
+        if (keys.isEmpty()) {
+            this.status = Lang.tr("Нет ключей");
+            this.statusColor = Colors.RED;
+            return;
+        }
+        int index = this.selectedKeyIndex >= 0 && this.selectedKeyIndex < keys.size()
+                ? this.selectedKeyIndex : 0;
+        config.removeKeyFor(this.currentProvider, keys.get(index));
+        manager.saveConfig();
+        this.status = Lang.tr("Ключ удалён");
+        this.statusColor = Colors.TEXT_DIM;
+        this.selectedKeyIndex = index;
+        this.syncDraft();
+        this.clearAndInit();
+    }
+
+    /** Индекс ключа в строке списка под курсором или -1. */
+    private int keyRowAt(double mouseX, double mouseY) {
+        if (this.currentProvider == null || !this.currentProvider.needsKey()) {
+            return -1;
+        }
+        int textRight = this.listX + this.listWidth - 24;
+        if (mouseX < this.listX + 2 || mouseX > textRight
+                || mouseY < this.listTop + 2 || mouseY >= this.listBottom) {
+            return -1;
+        }
+        ConfigManager manager = FastBanClient.getInstance().getConfigManager();
+        List<String> keys = manager.getConfig().keysFor(this.currentProvider);
+        int row = (int) ((mouseY - this.listTop - 2) / KEY_ROW_HEIGHT);
+        int index = this.keyScroll + row;
+        return index >= 0 && index < keys.size() ? index : -1;
+    }
+
+    @Override
+    public boolean mouseClicked(net.minecraft.client.gui.Click click, boolean doubled) {
+        if (click.button() == 0) {
+            int row = this.keyRowAt(click.x(), click.y());
+            if (row >= 0 && row != this.selectedKeyIndex) {
+                this.selectedKeyIndex = row;
+                return true;
+            }
+        }
+        return super.mouseClicked(click, doubled);
     }
 
     private void onToggleVisible() {
@@ -330,14 +406,23 @@ public final class ApiKeyScreen extends Screen {
         this.clearAndInit();
     }
 
+    private void onToggleFreeInfo() {
+        this.showFreeInfo = !this.showFreeInfo;
+        this.status = "";
+        this.statusColor = Colors.TEXT_DIM;
+        this.syncDraft();
+        this.clearAndInit();
+    }
+
     private void onSwitchProvider(LlmProvider p) {
-        if (p == this.currentProvider) {
+        if (p == this.currentProvider && !this.showFreeInfo) {
             return;
         }
         // Сохраняем введённые ключи за прежним провайдером.
         this.commitDraftKeys();
         ConfigManager manager = FastBanClient.getInstance().getConfigManager();
         FastBanConfig config = manager.getConfig();
+        this.showFreeInfo = false;
         this.currentProvider = p;
         config.provider = p.id;
         config.model = p.defaultModel;
@@ -347,6 +432,7 @@ public final class ApiKeyScreen extends Screen {
         this.draftKey = "";
         this.showKeys = false;
         this.keyScroll = 0;
+        this.selectedKeyIndex = 0;
         this.status = "";
         this.statusColor = Colors.TEXT_DIM;
         this.testingProvider = null;
@@ -362,13 +448,18 @@ public final class ApiKeyScreen extends Screen {
             Util.getOperatingSystem().open(this.currentProvider.keysUrl);
             this.status = "";
         } catch (Exception e) {
-            this.status = "Не удалось открыть браузер";
+            this.status = Lang.tr("Не удалось открыть браузер");
             this.statusColor = Colors.RED;
         }
     }
 
     private void onTestKey() {
-        if (this.currentProvider == null || this.isTesting()) {
+        if (this.currentProvider == null) {
+            this.status = Lang.tr("Выбери провайдера");
+            this.statusColor = Colors.RED;
+            return;
+        }
+        if (this.isTesting()) {
             return;
         }
         LlmProvider tested = this.currentProvider;
@@ -381,7 +472,7 @@ public final class ApiKeyScreen extends Screen {
         if (tested.needsKey()) {
             keys = config.keysFor(tested);
             if (keys.isEmpty()) {
-                this.status = "Добавь API-ключ";
+                this.status = Lang.tr("Добавь API-ключ");
                 this.statusColor = Colors.RED;
                 return;
             }
@@ -390,7 +481,7 @@ public final class ApiKeyScreen extends Screen {
         }
         this.testingProvider = tested;
         int seq = ++this.testSeq;
-        this.status = "Проверка...";
+        this.status = Lang.tr("Проверка...");
         this.statusColor = Colors.TEXT_DIM;
         this.testNextKey(tested, keys, 0, seq);
     }
@@ -492,11 +583,11 @@ public final class ApiKeyScreen extends Screen {
                 manager.saveConfig();
             }
             this.workingModel = tested.defaultModel;
-            this.status = "Готово · " + this.workingModel;
+            this.status = Lang.tr("Готово · ") + this.workingModel;
             this.statusColor = result.modelMissing() ? Colors.YELLOW : Colors.GREEN;
             return;
         }
-        this.status = "Подбор модели...";
+        this.status = Lang.tr("Подбор модели...");
         this.statusColor = Colors.TEXT_DIM;
         GroqClient groq = FastBanClient.getInstance().getGroqClient();
         MinecraftClient client = MinecraftClient.getInstance();
@@ -507,7 +598,7 @@ public final class ApiKeyScreen extends Screen {
             try {
                 if (err != null || working == null) {
                     if (this.currentProvider == tested) {
-                        this.status = "Модель недоступна";
+                        this.status = Lang.tr("Модель недоступна");
                         this.statusColor = Colors.RED;
                     }
                     return;
@@ -527,7 +618,7 @@ public final class ApiKeyScreen extends Screen {
                     return;
                 }
                 this.workingModel = working;
-                this.status = "Готово · " + working;
+                this.status = Lang.tr("Готово · ") + working;
                 this.statusColor = Colors.GREEN;
             } catch (Throwable t) {
                 if (this.currentProvider == tested) {
@@ -596,7 +687,7 @@ public final class ApiKeyScreen extends Screen {
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float deltaTicks) {
-        context.fill(0, 0, this.width, this.height, Colors.SCREEN_BG);
+        Draw.screenBackground(context, this.width, this.height);
     }
 
     @Override
@@ -606,26 +697,27 @@ public final class ApiKeyScreen extends Screen {
         Draw.panel(context, px - 10, 30, pw + 20, this.height - 40, Colors.PANEL_BG, Colors.BORDER);
         super.render(context, mouseX, mouseY, deltaTicks);
 
-        context.drawText(this.textRenderer, "FastBan — API ключ", px, 38, Colors.TEXT, false);
-        String modelText = "Модель: " + (this.workingModel.isBlank() ? "авто" : this.workingModel);
+        context.drawText(this.textRenderer, Lang.tr("FastBan — API ключ"), px, 38, Colors.TEXT, false);
+        String modelText = Lang.tr("Модель: ") + (this.workingModel.isBlank() ? Lang.tr("авто") : this.workingModel);
         String shownModel = this.textRenderer.trimToWidth(modelText, Math.max(40, pw / 2));
         context.drawText(this.textRenderer, shownModel, px + pw - this.textRenderer.getWidth(shownModel), 38,
                 this.workingModel.isBlank() ? Colors.TEXT_DIM : Colors.GREEN, false);
 
-        if (this.currentProvider != null) {
-            context.drawText(this.textRenderer, this.textRenderer.trimToWidth(this.currentProvider.note, pw),
-                    px, this.infoY, Colors.TEXT_DIM, false);
-
+        if (this.showFreeInfo) {
+            this.renderFreeInfo(context, px, pw);
+        } else if (this.currentProvider != null) {
             ConfigManager manager = FastBanClient.getInstance().getConfigManager();
             FastBanConfig config = manager.getConfig();
+            context.drawText(this.textRenderer, this.textRenderer.trimToWidth(Lang.tr(this.currentProvider.note), pw),
+                    px, this.infoY, Colors.TEXT_DIM, false);
             if (this.currentProvider.needsKey()) {
                 List<String> keys = config.keysFor(this.currentProvider);
-                context.drawText(this.textRenderer, "Ключи: " + keys.size(), px, this.keysLabelY, Colors.TEXT_DIM, false);
+                context.drawText(this.textRenderer, Lang.tr("Ключи: ") + keys.size(), px, this.keysLabelY, Colors.TEXT_DIM, false);
 
-                context.fill(this.listX, this.listTop, this.listX + this.listWidth, this.listBottom, Colors.INPUT_BG);
+                Draw.surface(context, this.listX, this.listTop, this.listWidth, this.listBottom - this.listTop, Colors.INPUT_BG);
                 Draw.border(context, this.listX, this.listTop, this.listWidth, this.listBottom - this.listTop, Colors.BORDER);
                 if (keys.isEmpty()) {
-                    context.drawText(this.textRenderer, "Нет ключей", this.listX + 6, this.listTop + 5,
+                    context.drawText(this.textRenderer, Lang.tr("Нет ключей"), this.listX + 6, this.listTop + 5,
                             Colors.TEXT_DISABLED, false);
                 } else {
                     int visible = this.visibleKeyRows();
@@ -638,13 +730,19 @@ public final class ApiKeyScreen extends Screen {
                         String label = this.showKeys ? key : FastBanConfig.maskKey(key);
                         String shown = this.textRenderer.trimToWidth(label, Math.max(10, this.listWidth - 34));
                         int rowY = this.listTop + 2 + row * KEY_ROW_HEIGHT;
-                        context.drawText(this.textRenderer, shown, this.listX + 6, rowY + 3, Colors.TEXT, false);
+                        boolean selected = index == this.selectedKeyIndex;
+                        if (selected) {
+                            context.fill(this.listX + 2, rowY - 1, this.listX + this.listWidth - 22, rowY + 13,
+                                    Colors.ACCENT_BG);
+                        }
+                        context.drawText(this.textRenderer, shown, this.listX + 6, rowY + 3,
+                                selected ? Colors.TEXT : Colors.TEXT_DIM, false);
                     }
                     if (keys.size() > visible) {
                         int trackX = this.listX + this.listWidth - 5;
                         int trackY = this.listTop + 3;
                         int trackH = this.listBottom - this.listTop - 6;
-                        context.fill(trackX, trackY, trackX + 2, trackY + trackH, 0xFF1B2028);
+                        context.fill(trackX, trackY, trackX + 2, trackY + trackH, Colors.BORDER);
                         int thumbH = Math.max(8, trackH * visible / keys.size());
                         int maxScroll = Math.max(1, keys.size() - visible);
                         int thumbY = trackY + (trackH - thumbH) * this.keyScroll / maxScroll;
@@ -652,16 +750,47 @@ public final class ApiKeyScreen extends Screen {
                     }
                 }
             } else {
-                context.drawText(this.textRenderer, "Ключ не требуется", px, this.listTop + 5, Colors.TEXT_DIM, false);
+                context.drawText(this.textRenderer, Lang.tr("Ключ не требуется"), px, this.listTop + 5, Colors.TEXT_DIM, false);
                 context.drawText(this.textRenderer,
-                        this.textRenderer.trimToWidth("Модель подбирается кнопкой «Тест».", pw),
+                        this.textRenderer.trimToWidth(Lang.tr("Модель подбирается кнопкой «Тест»."), pw),
                         px, this.listTop + 17, Colors.TEXT_DISABLED, false);
             }
+        } else {
+            String hint = Lang.tr("Выбери провайдера, чтобы добавить API-ключ. Бесплатные уже работают — подробнее в кнопке «Бесплатные».");
+            context.drawText(this.textRenderer, this.textRenderer.trimToWidth(hint, pw),
+                    px, this.infoY, Colors.TEXT_DIM, false);
         }
 
         if (!this.status.isEmpty()) {
             String shown = this.textRenderer.trimToWidth(this.status, pw);
             context.drawText(this.textRenderer, shown, px, this.statusY, this.statusColor, false);
+        }
+    }
+
+    private void renderFreeInfo(DrawContext context, int px, int pw) {
+        context.drawText(this.textRenderer, Lang.tr("Бесплатные провайдеры"), px, this.infoY, Colors.ACCENT, false);
+        StringBuilder list = new StringBuilder();
+        for (LlmProvider p : LlmProvider.autoFreeProviders()) {
+            if (list.length() > 0) {
+                list.append(", ");
+            }
+            list.append(p.label);
+        }
+        String[] lines = {
+                Lang.tr("Работают всегда, и ничего добавлять не нужно: ключи не требуются."),
+                Lang.tr("Мод сам выбирает, кто ответит: ") + list + ".",
+                Lang.tr("Если нужны более мощные модели — выбери провайдера с ключом выше и добавь API-ключ.")
+        };
+        int y = this.infoY + 15;
+        for (String line : lines) {
+            for (net.minecraft.text.OrderedText wrapped : this.textRenderer.wrapLines(Text.literal(line), pw)) {
+                if (y > this.listBottom - 8) {
+                    return;
+                }
+                context.drawText(this.textRenderer, wrapped, px, y, Colors.TEXT_DIM, false);
+                y += 10;
+            }
+            y += 3;
         }
     }
 }

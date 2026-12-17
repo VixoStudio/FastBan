@@ -38,20 +38,20 @@ public final class FlatButton extends ClickableWidget {
         int background;
         int borderColor;
         if (!this.active) {
-            background = 0xFF14171C;
-            borderColor = 0xFF232831;
+            background = Colors.opaque(Colors.PANEL_BG);
+            borderColor = Colors.BORDER;
         } else if (this.accent) {
             background = hover ? Colors.ACCENT_BG_HOVER : Colors.ACCENT_BG;
             borderColor = Colors.ACCENT;
         } else if (this.danger) {
-            background = hover ? 0xFF3A1C1F : 0xFF1E1416;
-            borderColor = hover ? Colors.RED : 0xFF5A2A2E;
+            background = Colors.mix(Colors.opaque(Colors.PANEL_BG), Colors.RED, hover ? 0.28f : 0.14f);
+            borderColor = hover ? Colors.RED : Colors.mix(Colors.BORDER, Colors.RED, 0.45f);
         } else {
-            background = hover ? 0xFF232A35 : 0xFF191D24;
+            background = Colors.mix(Colors.opaque(Colors.PANEL_BG), Colors.TEXT, hover ? 0.10f : 0.04f);
             borderColor = hover ? Colors.BORDER_LIGHT : Colors.BORDER;
         }
 
-        context.fill(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height, background);
+        Draw.surface(context, this.getX(), this.getY(), this.width, this.height, background);
         Draw.border(context, this.getX(), this.getY(), this.width, this.height, borderColor);
 
         int textColor;
@@ -60,7 +60,7 @@ public final class FlatButton extends ClickableWidget {
         } else if (this.accent) {
             textColor = 0xFFFFFFFF;
         } else if (this.danger) {
-            textColor = hover ? 0xFFFF9A9D : 0xFFE58A8D;
+            textColor = Colors.mix(Colors.RED, Colors.TEXT, hover ? 0.45f : 0.25f);
         } else {
             textColor = Colors.TEXT;
         }

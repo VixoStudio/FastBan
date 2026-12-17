@@ -1,4 +1,5 @@
 package ru.fastban.ui;
+import ru.fastban.i18n.Lang;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
@@ -14,6 +15,8 @@ import ru.fastban.config.FastBanConfig;
 import ru.fastban.config.ServerProfile;
 import ru.fastban.groq.AiTurn;
 import ru.fastban.groq.AskResult;
+import ru.fastban.groq.LlmOutcome;
+import ru.fastban.groq.RuleMatcher;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +31,8 @@ public final class AskSession {
     private static final int MAX_HISTORY_TURNS = 12;
 
     private final List<AiTurn> turns = new ArrayList<>();
+    /** Параллельно turns: нижняя подпись-дополнение «провайдер | модель · время» для ответа ассистента. */
+    private final List<String> metas = new ArrayList<>();
     private boolean pending;
     private int requestSeq;
     private String error = "";
@@ -45,11 +50,15 @@ public final class AskSession {
     private TextRenderer cachedRenderer;
     private List<DisplayLine> cachedLines = List.of();
 
-    private record DisplayLine(OrderedText text, int color) {
+    private record DisplayLine(OrderedText text, int color, boolean small) {
     }
 
     public boolean hasQueuedQuestion() {
         return !this.queuedQuestion.isEmpty();
+    }
+
+    public boolean isPending() {
+        return this.pending;
     }
 
     public String takeQueuedQuestion() {
@@ -66,6 +75,7 @@ public final class AskSession {
         this.requestSeq++;
         this.pending = false;
         this.turns.clear();
+        this.metas.clear();
         this.error = "";
         this.scroll = 0;
         this.stickToBottom = true;
@@ -89,7 +99,7 @@ public final class AskSession {
             return false;
         }
         if (question == null || question.isBlank()) {
-            this.error = "Введи вопрос.";
+            this.error = Lang.tr("Введи вопрос.");
             this.contentRevision++;
             return false;
         }
@@ -100,7 +110,7 @@ public final class AskSession {
         ConfigManager manager = mod.getConfigManager();
         ServerProfile profile = manager.getActiveProfile();
         if (profile == null) {
-            this.error = "Профиль не выбран — создай его в меню FastBan (Right Shift).";
+            this.error = Lang.tr("Профиль не выбран — создай его в меню FastBan (Right Shift).");
             this.contentRevision++;
             return false;
         }
@@ -114,22 +124,26 @@ public final class AskSession {
         int from = Math.max(0, this.turns.size() - MAX_HISTORY_TURNS);
         List<AiTurn> history = new ArrayList<>(this.turns.subList(from, this.turns.size()));
         this.turns.add(new AiTurn("user", cleanQuestion));
+        this.metas.add("");
         this.error = "";
         this.pending = true;
         this.stickToBottom = true;
         this.contentRevision++;
         int seq = ++this.requestSeq;
+        long startedNanos = System.nanoTime();
 
         mod.askWithFailover(profile, history, cleanQuestion, config)
-                .whenComplete((result, err) -> client.execute(() -> {
+                .whenComplete((outcome, err) -> client.execute(() -> {
                     if (seq != this.requestSeq) {
                         return;
                     }
                     this.pending = false;
                     if (err != null) {
-                        this.error = "Ошибка: " + FastBanClient.rootMessage(err);
+                        this.error = Lang.tr("Ошибка: ") + FastBanClient.rootMessage(err);
                     } else {
-                        this.turns.add(new AiTurn("assistant", formatAnswer(result)));
+                        long elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+                        this.turns.add(new AiTurn("assistant", formatAnswer(outcome.value(), profile)));
+                        this.metas.add(outcome.caption(elapsedMs));
                     }
                     this.stickToBottom = true;
                     this.contentRevision++;
@@ -137,9 +151,9 @@ public final class AskSession {
         return true;
     }
 
-    private static String formatAnswer(AskResult result) {
+    private static String formatAnswer(AskResult result, ServerProfile profile) {
         if (result == null) {
-            return "Пустой ответ модели.";
+            return Lang.tr("Пустой ответ модели.");
         }
         if (result.needClarification()) {
             return result.question();
@@ -147,15 +161,20 @@ public final class AskSession {
         StringBuilder sb = new StringBuilder(result.answer());
         if (result.hasPunishment()) {
             String typeRu = CommandTemplate.labelRu(result.action());
-            sb.append("\nНаказание: ").append(typeRu);
+            sb.append(Lang.tr("\nНаказание: ")).append(typeRu);
             if (!result.duration().isBlank()) {
-                sb.append(" на ").append(result.duration());
+                sb.append(Lang.tr(" на ")).append(result.duration());
             }
             if (!result.rule().isBlank()) {
-                sb.append(" · правило ").append(result.rule());
+                sb.append(Lang.tr(" · правило ")).append(result.rule());
             }
             if (!result.reason().isBlank()) {
-                sb.append(" · причина: ").append(result.reason());
+                sb.append(Lang.tr(" · причина: ")).append(result.reason());
+            }
+        }
+        if (profile != null && !result.rule().isBlank()) {
+            for (String detail : RuleMatcher.describeRules(result.rule(), profile.rulesText)) {
+                sb.append("\n").append(detail);
             }
         }
         return sb.toString().trim();
@@ -210,7 +229,7 @@ public final class AskSession {
             }
         }
 
-        context.fill(this.chatX, this.chatY, this.chatX + this.chatW, this.chatY + this.chatH, Colors.INPUT_BG);
+        Draw.surface(context, this.chatX, this.chatY, this.chatW, this.chatH, Colors.INPUT_BG);
         Draw.border(context, this.chatX, this.chatY, this.chatW, this.chatH, Colors.BORDER);
         context.enableScissor(this.chatX + 1, this.chatY + 1, this.chatX + this.chatW - 1, this.chatY + this.chatH - 1);
         int textY = this.chatY + 4;
@@ -220,7 +239,18 @@ public final class AskSession {
                 break;
             }
             DisplayLine line = lines.get(index);
-            context.drawText(textRenderer, line.text(), this.chatX + 6, textY + i * LINE_HEIGHT, line.color(), false);
+            int lineY = textY + i * LINE_HEIGHT;
+            if (line.small()) {
+                // Подпись-дополнение «провайдер | модель · время» — мельче и тусклее основного текста.
+                var matrices = context.getMatrices();
+                matrices.pushMatrix();
+                matrices.translate(this.chatX + 6, lineY + 1);
+                matrices.scale(0.72F, 0.72F);
+                context.drawText(textRenderer, line.text(), 0, 0, line.color(), false);
+                matrices.popMatrix();
+            } else {
+                context.drawText(textRenderer, line.text(), this.chatX + 6, lineY, line.color(), false);
+            }
         }
         context.disableScissor();
 
@@ -228,7 +258,7 @@ public final class AskSession {
             int trackX = this.chatX + this.chatW - 5;
             int trackY = this.chatY + 3;
             int trackH = this.chatH - 6;
-            context.fill(trackX, trackY, trackX + 2, trackY + trackH, 0xFF2A303B);
+            context.fill(trackX, trackY, trackX + 2, trackY + trackH, Colors.BORDER);
             int thumbH = Math.max(8, trackH * visibleLines / lines.size());
             int thumbY = trackY + (trackH - thumbH) * this.scroll / Math.max(1, maxScroll);
             context.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, Colors.ACCENT);
@@ -239,29 +269,37 @@ public final class AskSession {
         List<DisplayLine> lines = new ArrayList<>();
         if (this.turns.isEmpty() && !this.pending && this.error.isEmpty()) {
             for (OrderedText line : textRenderer.wrapLines(Text.literal(
-                    "Вопрос по правилам профиля. Например: «сколько дают за читы?»"), wrapWidth)) {
-                lines.add(new DisplayLine(line, Colors.TEXT_DIM));
+                    Lang.tr("Вопрос по правилам профиля. Например: «сколько дают за читы?»")), wrapWidth)) {
+                lines.add(new DisplayLine(line, Colors.TEXT_DIM, false));
             }
             return lines;
         }
-        for (AiTurn turn : this.turns) {
+        for (int i = 0; i < this.turns.size(); i++) {
+            AiTurn turn = this.turns.get(i);
             boolean user = turn.isUser();
             lines.add(new DisplayLine(OrderedText.styledForwardsVisitedString(
-                    user ? "Вы:" : "FastBan:", Style.EMPTY),
-                    user ? Colors.TEXT_DIM : Colors.ACCENT));
+                    user ? Lang.tr("Вы:") : "FastBan:", Style.EMPTY),
+                    user ? Colors.TEXT_DIM : Colors.ACCENT, false));
             for (OrderedText line : textRenderer.wrapLines(Text.literal(turn.text()), wrapWidth)) {
-                lines.add(new DisplayLine(line, user ? Colors.TEXT : 0xFFE6E8EC));
+                lines.add(new DisplayLine(line, user ? Colors.TEXT : Colors.TEXT, false));
             }
-            lines.add(new DisplayLine(OrderedText.EMPTY, Colors.TEXT_DIM));
+            String meta = i < this.metas.size() ? this.metas.get(i) : "";
+            if (meta != null && !meta.isBlank()) {
+                int metaWidth = Math.max(40, (int) (wrapWidth / 0.72F));
+                for (OrderedText line : textRenderer.wrapLines(Text.literal(meta), metaWidth)) {
+                    lines.add(new DisplayLine(line, Colors.TEXT_DISABLED, true));
+                }
+            }
+            lines.add(new DisplayLine(OrderedText.EMPTY, Colors.TEXT_DIM, false));
         }
         if (this.pending) {
             lines.add(new DisplayLine(OrderedText.styledForwardsVisitedString(
-                    "FastBan: …", Style.EMPTY.withItalic(true)), Colors.ACCENT));
-            lines.add(new DisplayLine(OrderedText.EMPTY, Colors.TEXT_DIM));
+                    "FastBan: …", Style.EMPTY.withItalic(true)), Colors.ACCENT, false));
+            lines.add(new DisplayLine(OrderedText.EMPTY, Colors.TEXT_DIM, false));
         }
         if (!this.error.isEmpty()) {
             for (OrderedText line : textRenderer.wrapLines(Text.literal(this.error), wrapWidth)) {
-                lines.add(new DisplayLine(line, Colors.RED));
+                lines.add(new DisplayLine(line, Colors.RED, false));
             }
         }
         return lines;

@@ -539,7 +539,7 @@ public final class MultiLineTextBox extends ClickableWidget {
         this.clampScroll();
 
         boolean focused = this.isFocused();
-        context.fill(this.getX(), this.getY(), this.getX() + this.width, this.getY() + this.height, Colors.INPUT_BG);
+        Draw.surface(context, this.getX(), this.getY(), this.width, this.height, Colors.INPUT_BG);
         Draw.border(context, this.getX(), this.getY(), this.width, this.height, focused ? Colors.ACCENT : Colors.BORDER);
 
         int innerX = this.getX() + PADDING;
@@ -572,9 +572,11 @@ public final class MultiLineTextBox extends ClickableWidget {
                 int y = innerY + row * LINE_HEIGHT;
                 if (x2 <= x1) {
                     // Выделение попало на конец строки: рисуем полоску, чтобы пустая строка тоже была видна.
-                    context.fill(x1, y, x1 + 2, y + 9, SELECTION_BG);
+                    int selectionColor = Colors.mix(Colors.INPUT_BG, Colors.ACCENT, 0.35f) | 0xFF000000;
+                    context.fill(x1, y, x1 + 2, y + 9, selectionColor);
                 } else {
-                    context.fill(x1, y, x2, y + 9, SELECTION_BG);
+                    int selectionColor = Colors.mix(Colors.INPUT_BG, Colors.ACCENT, 0.35f) | 0xFF000000;
+                    context.fill(x1, y, x2, y + 9, selectionColor);
                 }
             }
         }
@@ -605,10 +607,10 @@ public final class MultiLineTextBox extends ClickableWidget {
             int trackX = this.getX() + this.width - 4;
             int trackTop = this.getY() + PADDING;
             int trackHeight = this.height - PADDING * 2;
-            context.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, 0xFF1B2028);
+            context.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, Colors.PANEL_BG);
             int thumbHeight = Math.max(12, trackHeight * visible / total);
             int thumbY = trackTop + (trackHeight - thumbHeight) * this.scroll / Math.max(1, total - visible);
-            context.fill(trackX, thumbY, trackX + 2, thumbY + thumbHeight, 0xFF3B4452);
+            context.fill(trackX, thumbY, trackX + 2, thumbY + thumbHeight, Colors.BORDER_LIGHT);
         }
     }
 

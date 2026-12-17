@@ -30,6 +30,12 @@ public final class ChatHistory {
 
     /** Снимок истории без проверяемого сообщения: последние до 8 сообщений до него. */
     public synchronized List<ChatEntry> snapshotFor(String targetLine) {
+        return this.snapshotFor(targetLine, MAX_CONTEXT);
+    }
+
+    /** Снимок истории без проверяемого сообщения: последние до maxContext сообщений до него (0–8). */
+    public synchronized List<ChatEntry> snapshotFor(String targetLine, int maxContext) {
+        int limit = Math.max(0, Math.min(MAX_CONTEXT, maxContext));
         List<ChatEntry> list = new ArrayList<>(this.entries);
         String targetClean = ChatParser.stripFormatting(targetLine).trim();
         String targetJoined = ChatParser.collapseWhitespace(targetClean);
@@ -46,8 +52,11 @@ public final class ChatHistory {
                 break;
             }
         }
-        if (list.size() > MAX_CONTEXT) {
-            list = new ArrayList<>(list.subList(list.size() - MAX_CONTEXT, list.size()));
+        if (limit == 0) {
+            return List.of();
+        }
+        if (list.size() > limit) {
+            list = new ArrayList<>(list.subList(list.size() - limit, list.size()));
         }
         return list;
     }

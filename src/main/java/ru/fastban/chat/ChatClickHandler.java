@@ -1,19 +1,25 @@
 package ru.fastban.chat;
 
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.Click;
 import net.minecraft.client.gui.hud.ChatHud;
 import net.minecraft.client.gui.hud.ChatHudLine;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.OrderedText;
 import net.minecraft.util.math.MathHelper;
+import org.lwjgl.glfw.GLFW;
 import ru.fastban.FastBanClient;
+import ru.fastban.config.CheckTrigger;
+import ru.fastban.config.FastBanConfig;
 import ru.fastban.mixin.ChatHudAccessor;
 
 import java.util.List;
 
 /**
  * Определяет, по какой строке чата кликнул модератор (с учётом scrolledLines,
- * масштаба чата и высоты строки), и ловит двойной клик ЛКМ в течение 500 мс
- * по одному и тому же сообщению.
+ * масштаба чата и высоты строки). Проверка запускается одиночным кликом с настроенным
+ * сочетанием (по умолчанию Shift + ЛКМ, можно назначить клавишу или кнопку мыши)
+ * и/или двойным кликом ЛКМ, если он включён в настройках.
  *
  * Геометрия повторяет ChatHud.render для раскрытого чата (ChatScreen):
  *   baseY   = floor((scaledHeight - 40) / chatScale)
@@ -22,16 +28,28 @@ import java.util.List;
  *   видимый индекс в visibleMessages = i + scrolledLines
  */
 public final class ChatClickHandler {
-    private static final long DOUBLE_CLICK_MS = 500L;
-
-    private String lastKey = "";
+    private String lastClickKey = "";
     private long lastClickTime = 0L;
 
-    public void handleClick(double mouseX, double mouseY) {
+    public void handleClick(Click click) {
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null || client.player == null || client.inGameHud == null) {
+        if (client == null || client.player == null || client.inGameHud == null || click == null) {
             return;
         }
+        FastBanClient mod = FastBanClient.getInstance();
+        if (mod == null || mod.getConfigManager() == null) {
+            return;
+        }
+        FastBanConfig config = mod.getConfigManager().getConfig();
+        boolean comboTriggered = isTriggered(client, config, click);
+        boolean doubleClickCandidate = (config.checkDoubleClick || CheckTrigger.isDoubleClickCombo(config))
+                && click.button() == 0;
+        if (!comboTriggered && !doubleClickCandidate) {
+            return;
+        }
+        double mouseX = click.x();
+        double mouseY = click.y();
+
         ChatHud chatHud = client.inGameHud.getChatHud();
         if (!(chatHud instanceof ChatHudAccessor accessor)) {
             return;
@@ -85,19 +103,72 @@ public final class ChatClickHandler {
             return;
         }
 
-        String key = addedTime + "|" + plainText;
+        String clickKey = addedTime + "|" + plainText;
         long now = System.currentTimeMillis();
-        if (key.equals(this.lastKey) && now - this.lastClickTime <= DOUBLE_CLICK_MS) {
-            this.lastKey = "";
-            this.lastClickTime = 0L;
-            FastBanClient mod = FastBanClient.getInstance();
-            if (mod != null) {
-                mod.checkMessage(plainText, ChatParser.extractSender(plainText));
+        boolean doubleTriggered = false;
+        if (doubleClickCandidate) {
+            if (CheckTrigger.doubleClickMatches(this.lastClickKey, this.lastClickTime, clickKey, now,
+                    CheckTrigger.DOUBLE_CLICK_MS)) {
+                doubleTriggered = true;
+                this.lastClickKey = "";
+                this.lastClickTime = 0L;
+            } else if (!comboTriggered) {
+                this.lastClickKey = clickKey;
+                this.lastClickTime = now;
+            } else {
+                this.lastClickKey = "";
+                this.lastClickTime = 0L;
             }
         } else {
-            this.lastKey = key;
-            this.lastClickTime = now;
+            this.lastClickKey = "";
+            this.lastClickTime = 0L;
         }
+        if (comboTriggered) {
+            this.lastClickKey = "";
+            this.lastClickTime = 0L;
+        }
+        if (!comboTriggered && !doubleTriggered) {
+            return;
+        }
+        mod.checkMessage(plainText, ChatParser.extractSender(plainText));
+    }
+
+    /** Проверяет, что клик сделан с настроенным модификатором и/или зажатой клавишей/кнопкой мыши. */
+    private static boolean isTriggered(MinecraftClient client, FastBanConfig config, Click click) {
+        String binding = CheckTrigger.normalizeKeyBinding(config.checkKey);
+        boolean keyHeld = false;
+        boolean boundMouseHeld = false;
+        int modifiers = click.modifiers();
+        try {
+            if (client.getWindow() != null) {
+                // Дублируем модификаторы по состоянию клавиш: так сочетание работает надёжно,
+                // даже если Click пришёл без флагов модификаторов.
+                if ((modifiers & GLFW.GLFW_MOD_SHIFT) == 0
+                        && (InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_LEFT_SHIFT)
+                        || InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_RIGHT_SHIFT))) {
+                    modifiers |= GLFW.GLFW_MOD_SHIFT;
+                }
+                if ((modifiers & GLFW.GLFW_MOD_CONTROL) == 0
+                        && (InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_LEFT_CONTROL)
+                        || InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_RIGHT_CONTROL))) {
+                    modifiers |= GLFW.GLFW_MOD_CONTROL;
+                }
+                if ((modifiers & GLFW.GLFW_MOD_ALT) == 0
+                        && (InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_LEFT_ALT)
+                        || InputUtil.isKeyPressed(client.getWindow(), GLFW.GLFW_KEY_RIGHT_ALT))) {
+                    modifiers |= GLFW.GLFW_MOD_ALT;
+                }
+                if (binding.startsWith("key:")) {
+                    keyHeld = InputUtil.isKeyPressed(client.getWindow(), CheckTrigger.keyCode(binding));
+                } else if (binding.startsWith("mouse:")) {
+                    int button = CheckTrigger.mouseButton(binding);
+                    boundMouseHeld = GLFW.glfwGetMouseButton(client.getWindow().getHandle(), button) == GLFW.GLFW_PRESS;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Если состояние ввода недоступно, остаётся проверка по самому клику/модификатору.
+        }
+        return CheckTrigger.matches(config, click.button(), modifiers, keyHeld, boundMouseHeld);
     }
 
     /**
