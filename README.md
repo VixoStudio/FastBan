@@ -74,9 +74,9 @@
 2. Положите в папку `mods`:
    - Fabric API для вашей версии: `0.134.x+1.21.9`, `0.138.x+1.21.10` или `0.141.x+1.21.11`;
    - FastBan из [Releases](https://github.com/VixoStudio/FastBan/releases) или `release/`:
-     - `fastban-1.1.1.jar` — для Minecraft **1.21.11**;
-     - `fastban-1.1.1-mc1.21.10.jar` — для Minecraft **1.21.10**;
-     - `fastban-1.1.1-mc1.21.9.jar` — для Minecraft **1.21.9**.
+     - `fastban-1.1.2.jar` — для Minecraft **1.21.11**;
+     - `fastban-1.1.2-mc1.21.10.jar` — для Minecraft **1.21.10**;
+     - `fastban-1.1.2-mc1.21.9.jar` — для Minecraft **1.21.9**.
 3. Запустите игру.
 
 Пути к папке `mods`:
@@ -236,7 +236,7 @@ cd FastBan
 powershell -ExecutionPolicy Bypass -File .\build-all.ps1
 ```
 
-Готовый мод: `build/libs/fastban-1.1.1.jar` для 1.21.11 или `build/libs/fastban-1.1.1-mc<версия>.jar` для остальных целей (не `*-sources.jar`). Исходники для 1.21.9–1.21.11 общие и не требуют правок; параметры конкретной версии (Yarn, Fabric API, зависимость в `fabric.mod.json`) лежат в `versions/<версия>.properties` — для новой совместимой версии достаточно добавить туда файл.
+Готовый мод: `build/libs/fastban-1.1.2.jar` для 1.21.11 или `build/libs/fastban-1.1.2-mc<версия>.jar` для остальных целей (не `*-sources.jar`). Исходники для 1.21.9–1.21.11 общие и не требуют правок; параметры конкретной версии (Yarn, Fabric API, зависимость в `fabric.mod.json`) лежат в `versions/<версия>.properties` — для новой совместимой версии достаточно добавить туда файл.
 
 Стек: Fabric Loom 1.17.21, Yarn `1.21.11+build.6` / `1.21.10+build.3` / `1.21.9+build.1`, Fabric Loader 0.20.1, Fabric API `0.141.7+1.21.11` / `0.138.4+1.21.10` / `0.134.1+1.21.9`, Gradle 9.5.0 (wrapper в комплекте), Gson (в составе Fabric API/Minecraft).
 

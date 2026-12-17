@@ -9,7 +9,9 @@ import ru.fastban.FastBanClient;
 import ru.fastban.chat.PendingPunishment;
 import ru.fastban.command.CommandTemplate;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Окно явного подтверждения наказания. Команда отправляется на сервер
@@ -25,6 +27,8 @@ public final class ConfirmPunishScreen extends Screen {
     private int panelHeight;
     private FlatButton confirmButton;
     private FlatButton cancelButton;
+    /** Cached wrapped text; wrapping is recomputed only when width or text changes. */
+    private final Map<String, List<OrderedText>> wrapCache = new HashMap<>();
 
     public ConfirmPunishScreen(Screen parent, PendingPunishment pending) {
         super(Text.literal(Lang.tr("FastBan — подтверждение наказания")));
@@ -34,6 +38,7 @@ public final class ConfirmPunishScreen extends Screen {
 
     @Override
     protected void init() {
+        this.wrapCache.clear();
         this.panelWidth = Math.min(440, this.width - 28);
         this.panelHeight = Math.min(240, this.height - 24);
         this.panelX = (this.width - this.panelWidth) / 2;
@@ -123,7 +128,13 @@ public final class ConfirmPunishScreen extends Screen {
 
     private int drawWrapped(DrawContext context, String text, int x, int y, int width, int color,
                             int maxLines, int maxBottomExclusive) {
-        List<OrderedText> lines = this.textRenderer.wrapLines(Text.literal(text == null ? "" : text), width);
+        String value = text == null ? "" : text;
+        String cacheKey = width + "|" + value;
+        List<OrderedText> lines = this.wrapCache.get(cacheKey);
+        if (lines == null) {
+            lines = this.textRenderer.wrapLines(Text.literal(value), width);
+            this.wrapCache.put(cacheKey, lines);
+        }
         int drawn = 0;
         for (OrderedText line : lines) {
             if (drawn >= maxLines || y + 9 > maxBottomExclusive) {

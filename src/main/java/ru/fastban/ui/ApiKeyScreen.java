@@ -54,6 +54,9 @@ public final class ApiKeyScreen extends Screen {
     private String draftKey = "";
     private boolean showKeys = false;
     private boolean showFreeInfo = false;
+    /** Cached wrapped text for the "Free" info panel (rebuilt only on resize/toggle). */
+    private List<List<net.minecraft.text.OrderedText>> freeInfoCache;
+    private int freeInfoCacheWidth = -1;
     private int keyScroll = 0;
     /** Выбранный в списке ключ (удаляется кнопкой «Удалить ключ»). */
     private int selectedKeyIndex = 0;
@@ -91,6 +94,8 @@ public final class ApiKeyScreen extends Screen {
         }
 
         this.panelWidth = Math.min(440, this.width - 28);
+        this.freeInfoCache = null;
+        this.freeInfoCacheWidth = -1;
         this.panelX = (this.width - this.panelWidth) / 2;
         int px = this.panelX;
         int fullWidth = this.panelWidth;
@@ -408,6 +413,7 @@ public final class ApiKeyScreen extends Screen {
 
     private void onToggleFreeInfo() {
         this.showFreeInfo = !this.showFreeInfo;
+        this.freeInfoCache = null;
         this.status = "";
         this.statusColor = Colors.TEXT_DIM;
         this.syncDraft();
@@ -769,21 +775,28 @@ public final class ApiKeyScreen extends Screen {
 
     private void renderFreeInfo(DrawContext context, int px, int pw) {
         context.drawText(this.textRenderer, Lang.tr("Бесплатные провайдеры"), px, this.infoY, Colors.ACCENT, false);
-        StringBuilder list = new StringBuilder();
-        for (LlmProvider p : LlmProvider.autoFreeProviders()) {
-            if (list.length() > 0) {
-                list.append(", ");
+        if (this.freeInfoCache == null || this.freeInfoCacheWidth != pw) {
+            StringBuilder list = new StringBuilder();
+            for (LlmProvider p : LlmProvider.autoFreeProviders()) {
+                if (list.length() > 0) {
+                    list.append(", ");
+                }
+                list.append(p.label);
             }
-            list.append(p.label);
+            String[] lines = {
+                    Lang.tr("Работают всегда, и ничего добавлять не нужно: ключи не требуются."),
+                    Lang.tr("Мод сам выбирает, кто ответит: ") + list + ".",
+                    Lang.tr("Если нужны более мощные модели — выбери провайдера с ключом выше и добавь API-ключ.")
+            };
+            this.freeInfoCache = new java.util.ArrayList<>(lines.length);
+            for (String line : lines) {
+                this.freeInfoCache.add(this.textRenderer.wrapLines(Text.literal(line), pw));
+            }
+            this.freeInfoCacheWidth = pw;
         }
-        String[] lines = {
-                Lang.tr("Работают всегда, и ничего добавлять не нужно: ключи не требуются."),
-                Lang.tr("Мод сам выбирает, кто ответит: ") + list + ".",
-                Lang.tr("Если нужны более мощные модели — выбери провайдера с ключом выше и добавь API-ключ.")
-        };
         int y = this.infoY + 15;
-        for (String line : lines) {
-            for (net.minecraft.text.OrderedText wrapped : this.textRenderer.wrapLines(Text.literal(line), pw)) {
+        for (List<net.minecraft.text.OrderedText> group : this.freeInfoCache) {
+            for (net.minecraft.text.OrderedText wrapped : group) {
                 if (y > this.listBottom - 8) {
                     return;
                 }

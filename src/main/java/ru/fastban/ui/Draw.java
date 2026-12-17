@@ -40,19 +40,16 @@ public final class Draw {
             return;
         }
         if ("horizontal".equalsIgnoreCase(direction)) {
-            int step = 2;
+            // Native fillGradient is vertical only; draw horizontal gradients in wider strips.
+            int step = Math.max(2, Math.min(6, width / 96));
             for (int dx = 0; dx < width; dx += step) {
                 float t = (dx + step * 0.5f) / (float) width;
                 int color = Colors.mix(from, to, t);
                 context.fill(x + dx, y, x + Math.min(width, dx + step), y + height, color);
             }
         } else {
-            int step = 2;
-            for (int dy = 0; dy < height; dy += step) {
-                float t = (dy + step * 0.5f) / (float) height;
-                int color = Colors.mix(from, to, t);
-                context.fill(x, y + dy, x + width, y + Math.min(height, dy + step), color);
-            }
+            // One GPU gradient quad instead of dozens of manual 2px strips every frame.
+            context.fillGradient(x, y, x + width, y + height, from, to);
         }
     }
 
