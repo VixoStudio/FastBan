@@ -1,13 +1,14 @@
 # FastBan — модерация чата для Minecraft
 
-Клиентский Fabric-мод для **Minecraft 1.21.9–1.21.11** (Java 21): быстрая проверка сообщений чата на нарушения правил сервера через OpenAI-совместимого провайдера (бесплатные без ключа работают автоматически; GLM, Gemini, HuggingFace, SambaNova, Groq, OpenRouter, Cerebras, NVIDIA NIM, GitHub Models — со своим ключом) с подтверждением каждой выдачи наказания.
+Клиентский Fabric-мод для **Minecraft 1.21.9–1.21.11** (Java 21): **крутой нишевый инструмент для модерации чата**, который **работает без API-ключей** — бесплатные провайдеры без ключа (OVH AI, LLM7, AI Horde и локальные Ollama/LM Studio/KoboldCpp/llama.cpp) включены и отвечают автоматически. Ключ нужен только по желанию — для более мощных моделей (GLM, Gemini, HuggingFace, SambaNova, Groq, OpenRouter, Cerebras, NVIDIA NIM, GitHub Models и другие). Каждая выдача наказания подтверждается вручную.
 
 Клик по сообщению в чате с настроенным сочетанием (по умолчанию **Shift + ЛКМ**) или двойной клик ЛКМ → FastBan сверяет его с правилами активного профиля сервера → в чат приходит готовый вердикт с триггерами и кнопками `[Подставить команду]` / `[Выдать…]` (окно подтверждения). Команда уходит на сервер только после вашего явного «Подтвердить и выдать».
 
-> **Fast** client-side chat moderation for Minecraft 1.21.9–1.21.11 (Fabric): click a chat message with the configured trigger (Shift + LMB by default), FastBan checks it against your server rules and builds the mute/ban command — sent only after your explicit confirmation.
+> **Fast** — a cool, niche client-side chat moderation mod for Minecraft 1.21.9–1.21.11 (Fabric) that **works without API keys** out of the box: click a chat message with the configured trigger (Shift + LMB by default), FastBan checks it against your server rules and builds the mute/ban command — sent only after your explicit confirmation.
 
 ## Возможности
 
+- **Работает без API-ключей** — бесплатные провайдеры без ключа (OVH AI, LLM7, AI Horde, локальные Ollama, LM Studio, KoboldCpp, llama.cpp) включены и переключаются сами; API-ключ добавляется только по желанию для более мощных моделей. Это крутой нишевый мод именно под модерацию чата в Minecraft.
 - **Проверка в один клик с сочетанием или двойным кликом** — по умолчанию Shift + ЛКМ (или двойной клик ЛКМ, включается/выключается в настройках) по сообщению в открытом чате; в настройках можно назначить другую клавишу (например D) или кнопку мыши. Если выбрать модификатор «Нет» без клавиши (или привязать ЛКМ), получается режим **«клик + клик = дабл-клик»**. Проверка не остаётся без привязки.
 - **Точный пункт правил, тип и срок наказания** — после ответа модели встроенный детерминированный матчер (`RuleMatcher`) разбирает сводку правил на пункты, сам находит подходящий пункт по тексту сообщения/вопросу и жёстко берёт из него номер, тип и срок наказания. Если нейросеть сослалась не на тот пункт или перепутала мут с баном/сроком — ответ исправляется по правилам сервера.
 - **Видно, что мод думает** — сразу после клика в чат пишется `[FastBan] Думает…`, а в правом верхнем углу появляется индикатор `FastBan · думает…` с анимацией; после ответа он исчезает.
@@ -73,9 +74,9 @@
 2. Положите в папку `mods`:
    - Fabric API для вашей версии: `0.134.x+1.21.9`, `0.138.x+1.21.10` или `0.141.x+1.21.11`;
    - FastBan из [Releases](https://github.com/VixoStudio/FastBan/releases) или `release/`:
-     - `fastban-1.1.0.jar` — для Minecraft **1.21.11**;
-     - `fastban-1.1.0-mc1.21.10.jar` — для Minecraft **1.21.10**;
-     - `fastban-1.1.0-mc1.21.9.jar` — для Minecraft **1.21.9**.
+     - `fastban-1.1.1.jar` — для Minecraft **1.21.11**;
+     - `fastban-1.1.1-mc1.21.10.jar` — для Minecraft **1.21.10**;
+     - `fastban-1.1.1-mc1.21.9.jar` — для Minecraft **1.21.9**.
 3. Запустите игру.
 
 Пути к папке `mods`:
@@ -235,7 +236,7 @@ cd FastBan
 powershell -ExecutionPolicy Bypass -File .\build-all.ps1
 ```
 
-Готовый мод: `build/libs/fastban-1.1.0.jar` для 1.21.11 или `build/libs/fastban-1.1.0-mc<версия>.jar` для остальных целей (не `*-sources.jar`). Исходники для 1.21.9–1.21.11 общие и не требуют правок; параметры конкретной версии (Yarn, Fabric API, зависимость в `fabric.mod.json`) лежат в `versions/<версия>.properties` — для новой совместимой версии достаточно добавить туда файл.
+Готовый мод: `build/libs/fastban-1.1.1.jar` для 1.21.11 или `build/libs/fastban-1.1.1-mc<версия>.jar` для остальных целей (не `*-sources.jar`). Исходники для 1.21.9–1.21.11 общие и не требуют правок; параметры конкретной версии (Yarn, Fabric API, зависимость в `fabric.mod.json`) лежат в `versions/<версия>.properties` — для новой совместимой версии достаточно добавить туда файл.
 
 Стек: Fabric Loom 1.17.21, Yarn `1.21.11+build.6` / `1.21.10+build.3` / `1.21.9+build.1`, Fabric Loader 0.20.1, Fabric API `0.141.7+1.21.11` / `0.138.4+1.21.10` / `0.134.1+1.21.9`, Gradle 9.5.0 (wrapper в комплекте), Gson (в составе Fabric API/Minecraft).
 
@@ -244,6 +245,10 @@ powershell -ExecutionPolicy Bypass -File .\build-all.ps1
 - Мод строго клиентский (`environment: client`), его не нужно ставить на сервер.
 - Подходит для серверов, где у вас есть права на команды мута/бана (мод не обходит права — если команда недоступна, сервер её отклонит).
 - Не является читом и не вмешивается в игровую механику: только читает чат и помогает модератору.
+
+## Поддержка, баги и предложения
+
+Нашли баг или есть идея, что добавить или создать? Заходите в Discord: **https://discord.gg/ChRFmkpjKT** и создайте тикет — сообщения о багах и предложения по FastBan разбираем там. GitHub Issues для этого не используется.
 
 ## Лицензия
 
