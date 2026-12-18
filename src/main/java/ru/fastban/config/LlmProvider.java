@@ -9,7 +9,7 @@ public enum LlmProvider {
     OVH("ovh", "OVH AI",
             "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions",
             "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models",
-            "DeepSeek-V4.1-Flash-1017", "gpt-oss-120b",
+            "Meta-Llama-3_3-70B-Instruct", "Qwen3.8-27B",
             "", "https://endpoints.ai.cloud.ovh.net/",
             "без ключа"),
 
@@ -44,7 +44,7 @@ public enum LlmProvider {
     AIHORDE("aihorde", "AI Horde",
             "https://aihorde.net/api/v2/generate/text/async",
             "https://aihorde.net/api/v2/status/models?type=text",
-            "koboldcpp/gemma-4-12B-it", "koboldcpp/Llama-3.2-3B-Instruct",
+            "koboldcpp/Llama-3.2-3B-Instruct", "koboldcpp/Apertus-v1.5-8B",
             "", "https://aihorde.net",
             "без ключа"),
 
@@ -250,6 +250,11 @@ public enum LlmProvider {
     /** Скрытый автоматический провайдер без ключа: в списке «API ключ» не показывается, но участвует в цепочке. */
     public boolean autoFree() {
         return !this.needsKey();
+    }
+
+    /** Локальный сервер на этом компьютере (Ollama/LM Studio/KoboldCpp/llama.cpp); не участвует в облачном авто-фейловере. */
+    public boolean isLocal() {
+        return this.chatUrl.contains("127.0.0.1") || this.chatUrl.contains("localhost");
     }
 
     /** Провайдеры, которым нужен API-ключ (их показываем в окне «API ключ»). */

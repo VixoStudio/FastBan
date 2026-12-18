@@ -363,7 +363,9 @@ public final class FastBanClient implements ClientModInitializer {
             }
         }
         for (LlmProvider p : LlmProvider.values()) {
-            if (p != current && !p.needsKey()) {
+            // Локальные серверы (127.0.0.1) не перебираем автоматически: если пользователь выбрал
+            // локальный провайдер, он уже добавлен первым выше; иначе это лишь лишние ConnectException.
+            if (p != current && !p.needsKey() && !p.isLocal()) {
                 chain.add(new Attempt(p, ""));
             }
         }

@@ -93,7 +93,13 @@ public final class GroqClient {
             return List.of(only);
         }
         List<String> out = new ArrayList<>();
-        for (String value : new String[]{primary, fallback, p.defaultModel, p.defaultFallbackModel}) {
+        // У OVH часть популярных моделей часто отдаёт 429, поэтому перебираем несколько
+        // заведомо рабочих бесплатных моделей, а не только одну основную/запасную.
+        String[] raw = p == LlmProvider.OVH
+                ? new String[]{primary, fallback, "Meta-Llama-3_3-70B-Instruct", "Qwen3.8-27B",
+                        "nemotron3-nano-30b", "laguna-xs-2.1", p.defaultModel, p.defaultFallbackModel}
+                : new String[]{primary, fallback, p.defaultModel, p.defaultFallbackModel};
+        for (String value : raw) {
             if (value == null || value.isBlank()) {
                 continue;
             }
@@ -184,6 +190,18 @@ public final class GroqClient {
                             && includeMaxTokens && (message.contains("max_tokens") || message.contains("max_completion_tokens"))) {
                         return this.requestJson(apiKey, model, systemPrompt, userPrompt, temperature, maxTokens,
                                 provider, jsonMode, false);
+                    }
+                    if (cause instanceof GroqHttpException http && http.statusCode() == 429
+                            && provider == LlmProvider.LLM7) {
+                        int waitSeconds = http.retryAfterSeconds();
+                        if (waitSeconds >= 0 && waitSeconds <= 3) {
+                            // LLM7 при коротком бёрсте отвечает «Too many requests, retry in 1 seconds» —
+                            // ждём retry_after и один раз повторяем тот же запрос.
+                            return CompletableFuture.supplyAsync(() -> "",
+                                            CompletableFuture.delayedExecutor(waitSeconds + 1, TimeUnit.SECONDS))
+                                    .thenCompose(ignored -> this.requestCompletion(apiKey, model, systemPrompt,
+                                            userPrompt, temperature, maxTokens, jsonMode, includeMaxTokens, provider));
+                        }
                     }
                     if (!(cause instanceof GroqHttpException)
                             && (message.contains("no bytes") || message.contains("connection reset")
@@ -594,7 +612,8 @@ public final class GroqClient {
                 .thenApply(response -> {
                     int code = response.statusCode();
                     if (code != 200) {
-                        throw new GroqHttpException(code, extractError(response.body()));
+                        throw new GroqHttpException(code, extractError(response.body()),
+                                code == 429 ? parseRetryAfterSeconds(response.body()) : -1);
                     }
                     return new Completion(parseContent(response.body()), model);
                 });
@@ -607,7 +626,7 @@ public final class GroqClient {
 
     private static final String AI_HORDE_STATUS_URL = "https://aihorde.net/api/v2/generate/text/status/";
     private static final String AI_HORDE_AGENT = "FastBan:1.1.0:local";
-    private static final int AI_HORDE_MAX_POLLS = 70;
+    private static final int AI_HORDE_MAX_POLLS = 100;
 
     /** Асинхронная генерация AI Horde: POST задачи, затем опрос статуса до готовности. */
     private CompletableFuture<Completion> requestAiHorde(String apiKey, String model, String systemPrompt,
@@ -622,11 +641,9 @@ public final class GroqClient {
         stop.add("\n###");
         params.add("stop", stop);
 
+        // Пустой список моделей = AI Horde сам выбирает любого доступного воркера.
+        // Зашитые имена вроде koboldcpp/gemma-4-12B-it устаревают и оставляют задачу без воркера.
         JsonArray models = new JsonArray();
-        addHordeModel(models, model);
-        addHordeModel(models, LlmProvider.AIHORDE.defaultModel);
-        addHordeModel(models, LlmProvider.AIHORDE.defaultFallbackModel);
-        addHordeModel(models, "koboldcpp/Apertus-v1.5-8B");
 
         JsonObject body = new JsonObject();
         body.addProperty("prompt", "### System:\n" + systemPrompt + "\n\n### Instruction:\n" + userPrompt
@@ -643,7 +660,7 @@ public final class GroqClient {
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(URI.create(LlmProvider.AIHORDE.chatUrl))
-                    .timeout(Duration.ofSeconds(30))
+                    .timeout(Duration.ofSeconds(45))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json")
                     .header("apikey", key)
@@ -1269,17 +1286,57 @@ public final class GroqClient {
         return oneLine.length() <= max ? oneLine : oneLine.substring(0, max) + "…";
     }
 
+    /** Секунды из retry_after / «retry in N seconds» в теле 429-ответа; -1, если не указано. */
+    static int parseRetryAfterSeconds(String body) {
+        if (body == null || body.isBlank()) {
+            return -1;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(body);
+            if (parsed.isJsonObject()) {
+                JsonElement error = parsed.getAsJsonObject().get("error");
+                if (error != null && error.isJsonObject()) {
+                    JsonElement retryAfter = error.getAsJsonObject().get("retry_after");
+                    if (retryAfter != null && retryAfter.isJsonPrimitive()) {
+                        return (int) Math.ceil(Double.parseDouble(retryAfter.getAsString()));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("retry(?:\\s+in)?\\s+(\\d+)\\s*second", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(body);
+        if (matcher.find()) {
+            try {
+                return Integer.parseInt(matcher.group(1));
+            } catch (Exception ignored) {
+            }
+        }
+        return -1;
+    }
+
     /** HTTP-ошибка провайдера с человекочитаемым описанием. */
     public static final class GroqHttpException extends RuntimeException {
         private final int statusCode;
+        private final int retryAfterSeconds;
 
         public GroqHttpException(int statusCode, String detail) {
+            this(statusCode, detail, -1);
+        }
+
+        public GroqHttpException(int statusCode, String detail, int retryAfterSeconds) {
             super(describe(statusCode, detail));
             this.statusCode = statusCode;
+            this.retryAfterSeconds = retryAfterSeconds;
         }
 
         public int statusCode() {
             return this.statusCode;
+        }
+
+        public int retryAfterSeconds() {
+            return this.retryAfterSeconds;
         }
 
         private static String describe(int code, String detail) {
